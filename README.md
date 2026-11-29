@@ -2,6 +2,8 @@
 
 A lightweight dashboard for your smart meter, solar inverter, EV charger, and optional BMW. It runs on a Raspberry Pi or any Linux system with Python.
 
+[Open the live demo](https://jefvandenouweland.github.io/energie/?demo)
+
 ![Energy dashboard](static/dashboard-demo.png)
 
 *The dashboard example above uses fictional demo data.*
@@ -198,16 +200,18 @@ Set `phases`, `max_current_a`, and `voltage` to match the charger and electrical
 
 The dashboard provides 15-minute, 1-hour, 6-hour, 12-hour, and 24-hour ranges. Hover over or tap a graph to inspect a sample. The energy balance also totals energy use and generation for the selected period.
 
+For a demo without devices or a running backend, open `index.html` directly in a browser; it automatically displays clearly labelled fictional data. If serving the file from a static web server, add `?demo` to the URL (for example, `http://localhost:8000/?demo`).
+
 An offline or stale source is marked in the dashboard. A `≈` beside a total indicates incomplete measurement coverage. The home-consumption calculation uses available sources; an unconfigured source is treated as absent, while a configured source that becomes stale or unavailable is reported as offline.
 
 # Automatic EV charging
 
-The EV controller uses P1 grid power, the P1 quarter-hour average, and the monthly peak to calculate a charging target every 10 seconds. The SMA inverter is not required.
+The EV controller uses P1 grid power, the locally sampled average for the current quarter hour, and the P1 monthly peak to calculate a charging target every 10 seconds. The displayed current-quarter average uses the same local samples. If the quarter-hour samples are missing or stale, charging is paused rather than relying on an inconsistent meter average. The SMA inverter is not required.
 
 ## Settings
 
 - **Start at grid export**: grid export required to start a stopped vehicle.
-- **Minimum charging rate**: lowest charging rate in 1 A steps.
+- **Minimum charging rate**: preferred lowest charging rate in 1 A steps. If necessary to respect the quarter-hour limit, the controller can temporarily reduce charging below this setting, down to the charger's physical minimum of 6 A.
 - **Quarter-hour limit**: calculated automatically from the P1 monthly peak, with a usable 3 kW floor before a peak has been recorded.
 
 With `0 W` export, charging can start without waiting for solar surplus. With a higher threshold, charging starts or resumes only when grid export reaches the configured threshold.
@@ -224,7 +228,7 @@ When control is enabled:
 
 - Alfen Solar Charging is disabled to prevent conflicting control.
 - The charger current limit is changed in 1 A steps.
-- If readings become invalid, the export threshold is no longer met, or the quarter-hour limit cannot accommodate the minimum rate, the service sets a 0 A limit, installs Alfen's persistent 0 A pause profile, and switches the charger to Green mode. On resume, it disables Green mode, sets the calculated current limit, and then clears its pause profile.
+- If readings become invalid or the export threshold is no longer met, the service sets a 0 A limit, installs Alfen's persistent 0 A pause profile, and switches the charger to Green mode. To respect the quarter-hour limit, it first reduces charging below the configured minimum if possible; it pauses only when the limit cannot accommodate the charger's physical minimum of 6 A. On resume, it disables Green mode, sets the calculated current limit, and then clears its pause profile.
 - If the charger reports power while the controller's target is 0 kW, the service reapplies both the 0 A current limit and pause profile (at most once every 30 seconds).
 - When control is switched off, the service restores the minimum configured current, sets Alfen Solar Charging to **Green**, and then clears its own pause so the charger waits for solar power.
 - After a service restart, active control remains enabled; it does not hand the charger back to Alfen's autonomous mode.

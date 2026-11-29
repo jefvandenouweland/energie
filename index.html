@@ -21,21 +21,46 @@
 --phase1:#56b4e9;--phase2:#e69f00;--phase3:#00c996}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:12px 14px 0;max-width:1200px;margin:auto}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:12px 14px 0;max-width:1800px;margin:auto}
 h1{font-size:18px;margin:0}
 .dot{width:9px;height:9px;border-radius:50%;background:var(--mute)}
 .dot.on{background:var(--grid-out)}.dot.off{background:var(--grid-in)}
-#warn{color:var(--grid-in);font-size:13px;flex:1}
+#warn{color:var(--grid-in);font-size:13px;flex:1}#warn.demo{color:var(--mute)}
 nav{display:flex;gap:4px}
 #range{margin-left:auto}
 nav button{font:inherit;font-size:13px;padding:4px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg);cursor:pointer}
 nav button.on{background:var(--fg);color:var(--bg);border-color:var(--fg)}
-main{display:grid;gap:12px;padding:12px 14px 20px;max-width:1200px;margin:auto;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr))}
+main{display:grid;gap:12px;padding:12px 14px 20px;max-width:1800px;margin:auto;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr))}
 section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px 6px}
 section.wide{grid-column:1/-1}
-section.phases{grid-column:1}
-#charger-polling{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-#charger-polling .sub{flex-basis:100%}
+section.phases,section.water{grid-column:1/-1}
+section.balance{grid-column:1/-1}
+@media(min-width:1100px){
+  main{grid-template-columns:repeat(6,minmax(0,1fr))}
+  section.balance{grid-column:1/span 4;grid-row:1/span 2}
+  section.phases{grid-column:5/span 2;grid-row:1}
+  #peak{grid-column:5/span 2;grid-row:2}
+  section.compact{grid-column:span 2;grid-row:3}
+  #charts>section:not(.balance):not(.phases):not(#peak):not(.compact){grid-column:1/-1}
+}
+@media(min-width:1400px){
+  #ev-control .charger-polling{flex-wrap:nowrap}
+  #ev-control .charger-polling .sub{flex-basis:auto}
+  #ev-control .ev-settings{display:grid;grid-template-columns:minmax(120px,.5fr) repeat(2,minmax(320px,2fr)) minmax(180px,.8fr);grid-template-areas:"heading injection minimum target" "active injection minimum limit" "status status status status";align-items:center;gap:8px 20px}
+  #ev-control .ev-settings>.head{grid-area:heading}
+  #ev-control .ev-settings>.ev-injection{grid-area:injection}
+  #ev-control .ev-settings>.ev-minimum{grid-area:minimum}
+  #ev-control .ev-settings>.ev-active{grid-area:active;margin:0}
+  #ev-control .ev-settings>.ev-target{grid-area:target;margin:0}
+  #ev-control .ev-settings>.ev-limit{grid-area:limit}
+  #ev-control .ev-settings>.ev-status{grid-area:status;margin:0}
+  #ev-control .ev-row{grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;margin:0}
+  #ev-control .ev-row label{grid-column:1/-1}
+  #ev-control .ev-row input{grid-column:1;grid-row:2}
+  #ev-control .ev-row output{grid-column:2;grid-row:2}
+}
+.charger-polling{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding-bottom:10px;margin-bottom:10px;border-bottom:1px solid var(--line)}
+.charger-polling .sub{flex-basis:100%}
 .control-toggle{display:inline-flex;align-items:center;gap:10px;cursor:pointer;user-select:none}
 .control-toggle input{position:absolute;width:1px;height:1px;opacity:0}
 .switch{position:relative;display:inline-block;width:46px;height:26px;flex:none;border-radius:20px;background:var(--mute);transition:background .2s}
@@ -52,6 +77,12 @@ section.phases{grid-column:1}
 #ev-control .ev-active{margin-top:12px}
 #ev-control .ev-target{margin:8px 0 2px;color:var(--charger);font-size:16px;font-weight:650;font-variant-numeric:tabular-nums}
 #ev-control .ev-limit{color:var(--mute);font-size:13px}
+@media(min-width:1400px){
+  #ev-control .ev-settings{grid-template-columns:minmax(190px,.5fr) repeat(2,minmax(320px,2fr)) minmax(180px,.8fr)}
+  #ev-control .ev-active .control-toggle-label{white-space:nowrap}
+  #ev-control .ev-row{grid-template-columns:minmax(0,1fr) auto}
+  #ev-control .ev-row input{min-width:0}
+}
 @media(max-width:500px){#ev-control .ev-row{grid-template-columns:1fr auto}#ev-control .ev-row input{grid-column:1/-1;grid-row:2}}
 .head{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px}
 .phase-legend{display:flex;flex-wrap:wrap;gap:3px 12px;color:var(--mute);font-size:11px;padding-top:2px}
@@ -90,27 +121,38 @@ canvas{display:block;width:100%;height:170px;touch-action:pan-y}
 <script>
 "use strict";
 const GAP = 35;                      // seconds without data before the line is interrupted
-const MAX_AGE_UI = 5;
+const DEMO = location.protocol === 'file:' || new URLSearchParams(location.search).has('demo');
+const MAX_AGE_UI = DEMO ? 15 : 5;
 const TEXT = {
   nl: {
-    connection:'verbinding', balance:'Energiebalans', grid:'Net', solar:'Zon', carBattery:'Auto batterij', water:'Water', peak:'Maandpiek',
+    connection:'verbinding', demoMode:'Demogegevens · geen live verbinding', balance:'Energiebalans', grid:'Net', solar:'Zon', carBattery:'Auto batterij', water:'Water', peak:'Maandpiek',
     rangeLabel:'Tijdsbereik',
     gridNote:'+ afname · − injectie', solarNote:'productie',
-    chargerPollingLabel:'Alfen uitlezen',
+    chargerPollingLabel:'Laadpaal uitlezen',
     chargerPollingActive:'Uitlezen actief. Pauzeren maakt de verbinding vrij voor MyEve; laden verandert niet.',
     chargerPollingPaused:'Uitlezen gepauzeerd. Laden blijft ongewijzigd.',
     chargerPollingError:'Kon uitlezen niet wijzigen: {0}',
     evControl:'Auto laden aansturen', evInjection:'Injectie vanaf', evMinimum:'Minimum laadsnelheid',
     evEnabled:'Laadpaal aansturen',
     evTarget:'Berekende laadsnelheid',
-    evEnabledNote:'Actieve regeling', evDryRunNote:'Dry-run · laadpaal wordt niet aangestuurd',
+    evEnabledNote:'Actieve regeling', evDryRunNote:'Niet actief · laadpaal wordt niet aangestuurd',
     evQuarterLimit:'Kwartierlimiet netafname',
     evSaveError:'Kon instellingen niet opslaan: {0}',
     evWaiting:'Wacht op geldige P1- en laadpaalmetingen',
     evStatusThreshold:'Ingestelde injectiedrempel niet bereikt',
     evStatusSurplus:'Beschikbaar zonne-overschot onder injectiedrempel; laden gepauzeerd',
     evStatusQuarterLimit:'Kwartierlimiet bereikt; laden gepauzeerd',
+    evStatusQuarterReduced:'Kwartierlimiet verlaagt snelheid onder ingestelde minimum',
     evStatusCalculated:'Laadsnelheid berekend',
+    evStatusDisablingWait:'Automatische regeling wordt gedeactiveerd: wachten op laadpaalopdrachten',
+    evStatusDisablingLimit:'Automatische regeling wordt gedeactiveerd: veilige laadsnelheid instellen',
+    evStatusDisablingMode:'Automatische regeling wordt gedeactiveerd: groene laadmodus herstellen',
+    evStatusDisablingPause:'Automatische regeling wordt gedeactiveerd: oplaadpauze wissen',
+    evStatusDisabled:'Automatische regeling gedeactiveerd; laadpaalinstellingen hersteld',
+    evStatusStarting:'Automatische regeling wordt gestart',
+    evStatusDeactivationStarted:'Automatische regeling gedeactiveerd; controleert de laadpaalinstellingen',
+    evStatusConnectionLost:'Verbinding verbroken tijdens deactivering; wacht op herverbinding',
+    evDeactivating:'Automatische regeling wordt gedeactiveerd',
     evControlError:'Fout bij aansturen: {0}',
     phases:'Netverbruik per fase', phasesNote:'+ afname · − injectie', phaseL1:'L1', phaseL2:'L2', phaseL3:'L3', phaseThree:'3-fase',
     house:'huis', carCharging:'Auto laden', gridImport:'Netafname', gridExport:'Injectie', solarGenerated:'Zon opgewekt', selfConsumption:'Zelfverbruik zon',
@@ -121,17 +163,17 @@ const TEXT = {
     distanceFrom:'{0} km van {1}', location:'locatie {0}', lastReport:'laatste melding {0}',
     waterWait:'wacht op eerste meting', measurementEvery:'laatste {0} · meting elke {1}, laatst {2} · per {3}',
     waterNotReported:'nog niet gemeld', perBucket:'per {0}', waitingMeasurement:'wacht op meting',
-    peakHighest:'hoogste kwartier deze maand', peakAt:'om {0}', quarterAverage:'Dit kwartier gemiddeld {0}', ofPeak:'{0} % van je piek', newPeak:'nieuwe piek!',
+    peakHighest:'hoogste kwartier deze maand', peakWait:'nog geen maandpiekmeting', peakAt:'om {0}', quarterAverage:'Dit kwartier gemiddeld {0}', ofPeak:'{0} % van je piek', newPeak:'nieuwe piek!',
     ranges:{900:'15 min',3600:'1 uur',21600:'6 uur',43200:'12 uur',86400:'24 uur'},
     shortRanges:{900:'15 min',3600:'1 uur',21600:'6 uur',43200:'12 uur',86400:'24 uur'},
     buckets:{900:'1 min',3600:'2 min',21600:'10 min',43200:'20 min',86400:'30 min'},
     rangeButtons:{900:'15m',3600:'1u',21600:'6u',43200:'12u',86400:'24u'}
   },
   en: {
-    connection:'connection', balance:'Energy balance', grid:'Grid', solar:'Solar', carBattery:'Car battery', water:'Water', peak:'Monthly peak',
+    connection:'connection', demoMode:'Demo data · no live connection', balance:'Energy balance', grid:'Grid', solar:'Solar', carBattery:'Car battery', water:'Water', peak:'Monthly peak',
     rangeLabel:'Time range',
     gridNote:'+ import · − export', solarNote:'production',
-    chargerPollingLabel:'Alfen polling',
+    chargerPollingLabel:'Charger polling',
     chargerPollingActive:'Polling is active. Pausing frees the connection for MyEve; charging is unchanged.',
     chargerPollingPaused:'Polling is paused. Charging remains unchanged.',
     chargerPollingError:'Could not change polling: {0}',
@@ -145,7 +187,17 @@ const TEXT = {
     evStatusThreshold:'Configured export threshold not reached',
     evStatusSurplus:'Available solar surplus below export threshold; charging paused',
     evStatusQuarterLimit:'Quarter-hour limit reached; charging paused',
+    evStatusQuarterReduced:'Quarter-hour limit reduces rate below configured minimum',
     evStatusCalculated:'Charging speed calculated',
+    evStatusDisablingWait:'Deactivating EV control: waiting for charger requests',
+    evStatusDisablingLimit:'Deactivating EV control: setting safe charging limit',
+    evStatusDisablingMode:'Deactivating EV control: restoring Green charging mode',
+    evStatusDisablingPause:'Deactivating EV control: clearing charging pause',
+    evStatusDisabled:'EV control disabled; charger settings restored',
+    evStatusStarting:'Automatic control is starting',
+    evStatusDeactivationStarted:'EV control deactivated; checking charger settings',
+    evStatusConnectionLost:'Connection lost while deactivating; waiting to reconnect',
+    evDeactivating:'EV control is being deactivated',
     evControlError:'Control error: {0}',
     phases:'Grid power by phase', phasesNote:'+ import · − export', phaseL1:'L1', phaseL2:'L2', phaseL3:'L3', phaseThree:'3-phase',
     house:'home', carCharging:'Car charging', gridImport:'Grid import', gridExport:'Grid export', solarGenerated:'Solar generated', selfConsumption:'Solar self-use',
@@ -156,7 +208,7 @@ const TEXT = {
     distanceFrom:'{0} km from {1}', location:'location {0}', lastReport:'last report {0}',
     waterWait:'waiting for first reading', measurementEvery:'last {0} · reading every {1}, latest {2} · per {3}',
     waterNotReported:'not reported yet', perBucket:'per {0}', waitingMeasurement:'waiting for reading',
-    peakHighest:'highest quarter-hour average this month', peakAt:'at {0}', quarterAverage:'Current quarter average {0}', ofPeak:'{0} % of peak', newPeak:'new peak!',
+    peakHighest:'highest quarter-hour average this month', peakWait:'no monthly peak reading yet', peakAt:'at {0}', quarterAverage:'Current quarter average {0}', ofPeak:'{0} % of peak', newPeak:'new peak!',
     ranges:{900:'15 min',3600:'1 hour',21600:'6 hours',43200:'12 hours',86400:'24 hours'},
     shortRanges:{900:'15 min',3600:'1 hour',21600:'6 hours',43200:'12 hours',86400:'24 hours'},
     buckets:{900:'1 min',3600:'2 min',21600:'10 min',43200:'20 min',86400:'30 min'},
@@ -174,7 +226,16 @@ function evStatusText(status) {
     'Configured export threshold not reached':'evStatusThreshold',
     'Available solar surplus below export threshold; charging paused':'evStatusSurplus',
     'Quarter-hour limit reached; charging paused':'evStatusQuarterLimit',
-    'Charging speed calculated':'evStatusCalculated'
+    'Quarter-hour limit reduced charging below configured minimum':'evStatusQuarterReduced',
+    'Charging speed calculated':'evStatusCalculated',
+    'Automatic control is starting':'evStatusStarting',
+    'waiting':'evWaiting',
+    'Disabling EV control: waiting for charger requests':'evStatusDisablingWait',
+    'Disabling EV control: setting safe charging limit':'evStatusDisablingLimit',
+    'Disabling EV control: restoring Green charging mode':'evStatusDisablingMode',
+    'Disabling EV control: clearing charging pause':'evStatusDisablingPause',
+    'EV control disabled; charger settings restored':'evStatusDisabled',
+    'EV control deactivated; checking charger settings':'evStatusDeactivationStarted'
   };
   if (keys[status]) return tr(keys[status]);
   if (status?.startsWith('Control error: ')) return tr('evControlError', status.slice('Control error: '.length));
@@ -184,9 +245,9 @@ function evStatusText(status) {
 // V indexes: 0 grid, 1 solar, 2 charger, 3 home, 4 water, 5-7 phase power
 const M = [
   {k:'balance', nameKey:'balance', stack:true, balance:true, signed:true, wide:true, h:270},
+  {k:'phases', i:[5,6,7], nameKey:'phases', noteKey:'phasesNote', phases:true, signed:true},
   {k:'grid',  i:0, nameKey:'grid',  noteKey:'gridNote', signed:true},
   {k:'solar', i:1, nameKey:'solar',  noteKey:'solarNote'},
-  {k:'phases', i:[5,6,7], nameKey:'phases', noteKey:'phasesNote', phases:true, signed:true},
   {k:'soc', nameKey:'carBattery', soc:true, hidden:true, tick: v => v + '%'},
   {k:'water', i:4, nameKey:'water', water:true, tick: v => String(+v.toFixed(1)).replace('.', language === 'nl' ? ',' : '.')},
 ];
@@ -194,8 +255,11 @@ const SRC_KEY = {grid:'grid', solar:'solar', charger:'chargerSource', water:'wat
 TEXT.nl.chargerSource = 'laadpaal';
 TEXT.en.chargerSource = 'charger';
 const RANGES = [900,3600,21600,43200,86400];
-let T = [], V = Array.from({length:8}, () => []), since = null, now = Date.now()/1000, span = 900, cursor = null, wAt = null, wInt = 300, hasCharger = false, hasGrid = false, hasSolar = false, S = [], socOn = false, peak = null, carDistance = null, phaseAppliances = {}, chargerPolling = {available:false, paused:false};
+let T = [], V = Array.from({length:8}, () => []), since = null, now = Date.now()/1000, span = DEMO ? 43200 : 900, cursor = null, wAt = null, wInt = 300, hasCharger = false, hasGrid = false, hasSolar = false, S = [], socOn = false, peak = null, carDistance = null, phaseAppliances = {}, chargerPolling = {available:false, paused:false};
 let evControl = null, evControlDirty = false;
+const DEMO_WALL_START = Date.now();
+const DEMO_END = (() => { const d = new Date(); d.setHours(16, 0, 0, 0); return d.getTime() / 1000; })();
+const demoNow = () => DEMO_END + (Date.now() - DEMO_WALL_START) / 1000;
 
 // ---- DOM
 const main = document.getElementById('charts');
@@ -203,7 +267,10 @@ for (const m of M) {
   m.name = tr(m.nameKey);
   const s = document.createElement('section');
   if (m.wide) s.className = 'wide';
+  if (m.balance) s.classList.add('balance');
   if (m.phases) s.classList.add('phases');
+  if (m.water) s.classList.add('water');
+  if (['grid', 'solar', 'soc'].includes(m.k)) s.classList.add('compact');
   s.innerHTML = `<div class="head"><span class="name">${m.name}</span><span class="sub"></span><span class="val">–</span></div><canvas></canvas>`;
   main.appendChild(s); m.sec = s;
   m.cv = s.querySelector('canvas'); m.ctx = m.cv.getContext('2d');
@@ -236,26 +303,31 @@ for (const m of M) {
   for (const ev of ['pointerleave','pointerup','pointercancel']) m.cv.addEventListener(ev, leave);
 }
 const pk = document.createElement('section');
-pk.className = 'wide'; pk.id = 'peak'; pk.style.display = 'none';
+pk.className = 'wide'; pk.id = 'peak';
 pk.innerHTML = `<div class="head"><span class="name" data-label="peak"></span><span class="sub"></span><span class="val">–</span></div><div class="bar"><i></i></div><div class="note"></div>`;
 main.appendChild(pk);
-const chargerControl = document.createElement('section');
-chargerControl.className = 'wide'; chargerControl.id = 'charger-polling'; chargerControl.style.display = 'none';
-chargerControl.innerHTML = '<label class="control-toggle"><span class="control-toggle-label" data-label="chargerPollingLabel"></span><input id="charger-polling-toggle" type="checkbox"><span class="switch"></span></label><span class="sub"></span>';
-main.appendChild(chargerControl);
-const chargerToggle = chargerControl.querySelector('#charger-polling-toggle');
-const chargerNote = chargerControl.querySelector('.sub');
+main.insertBefore(pk, M.find(m => m.phases).sec.nextSibling);
 const evControlCard = document.createElement('section');
 evControlCard.id = 'ev-control';
 evControlCard.className = 'wide';
 evControlCard.style.display = 'none';
-evControlCard.innerHTML = `<div class="head"><span class="name" data-label="evControl"></span></div>
-  <div class="ev-row"><label for="ev-injection" data-label="evInjection"></label><input id="ev-injection" type="range" min="0" max="1400" step="100"><output></output></div>
-  <div class="ev-row"><label for="ev-minimum" data-label="evMinimum"></label><input id="ev-minimum" type="range"><output></output></div>
-  <label class="control-toggle ev-active"><span class="control-toggle-label" data-label="evEnabled"></span><input id="ev-enabled" type="checkbox"><span class="switch"></span></label>
-  <div class="ev-target"></div><div class="ev-limit"></div>
-  <div class="ev-status" id="ev-status"></div>`;
+evControlCard.innerHTML = `<div class="charger-polling" id="charger-polling">
+    <label class="control-toggle"><span class="control-toggle-label" data-label="chargerPollingLabel"></span><input id="charger-polling-toggle" type="checkbox"><span class="switch"></span></label><span class="sub"></span>
+  </div>
+  <div class="ev-settings">
+    <div class="head"><span class="name" data-label="evControl"></span></div>
+    <div class="ev-row ev-injection"><label for="ev-injection" data-label="evInjection"></label><input id="ev-injection" type="range" min="0" max="1400" step="100"><output></output></div>
+    <div class="ev-row ev-minimum"><label for="ev-minimum" data-label="evMinimum"></label><input id="ev-minimum" type="range"><output></output></div>
+    <label class="control-toggle ev-active"><span class="control-toggle-label" data-label="evEnabled"></span><input id="ev-enabled" type="checkbox"><span class="switch"></span></label>
+    <div class="ev-target"></div><div class="ev-limit"></div>
+    <div class="ev-status" id="ev-status"></div>
+  </div>`;
 main.appendChild(evControlCard);
+main.appendChild(M.find(m => m.water).sec);
+const chargerControl = evControlCard.querySelector('#charger-polling');
+const chargerToggle = chargerControl.querySelector('#charger-polling-toggle');
+const chargerNote = chargerControl.querySelector('.sub');
+const evSettings = evControlCard.querySelector('.ev-settings');
 const evInputs = {
   injection_w:evControlCard.querySelector('#ev-injection'),
   minimum_w:evControlCard.querySelector('#ev-minimum'),
@@ -269,7 +341,8 @@ function updateEvSliderLabels() {
 function setEvControl(state) {
   if (!state) return;
   evControl = state;
-  evControlCard.style.display = state.available ? '' : 'none';
+  evControlCard.style.display = state.available || chargerPolling.available ? '' : 'none';
+  evSettings.style.display = state.available ? '' : 'none';
   evInputs.minimum_w.min = state.minimum_possible_w;
   evInputs.minimum_w.max = state.max_w;
   evInputs.minimum_w.step = state.current_step_w;
@@ -277,29 +350,41 @@ function setEvControl(state) {
     for (const key of Object.keys(evInputs)) evInputs[key].value = state[key];
     evControlCard.querySelector('#ev-enabled').checked = state.enabled;
   }
-  chargerToggle.disabled = state.enabled;
+  for (const input of Object.values(evInputs)) input.disabled = DEMO;
+  evControlCard.querySelector('#ev-enabled').disabled = DEMO;
+  chargerToggle.disabled = DEMO || state.enabled;
   updateEvSliderLabels();
   evControlCard.querySelector('.ev-target').textContent =
     state.target_w == null ? `${tr('evTarget')}: –` : `${tr('evTarget')}: ${evKW(state.target_w)}`;
   evControlCard.querySelector('.ev-limit').textContent = `${tr('evQuarterLimit')}: ${evKW(state.quarter_limit_w)}`;
-  const mode = state.enabled ? tr('evEnabledNote') : tr('evDryRunNote');
-  evStatus.textContent = `${mode} · ${state.target_w == null ? tr('evWaiting') : evStatusText(state.status)}`;
+  const mode = state.deactivating ? tr('evDeactivating') : state.enabled ? tr('evEnabledNote') : tr('evDryRunNote');
+  const statusText = state.deactivating
+    ? evStatusText(state.status)
+    : state.target_w == null ? tr('evWaiting') : evStatusText(state.status);
+  evStatus.textContent = `${mode} · ${statusText}`;
 }
 async function saveEvControl() {
-  if (!evControl) return;
+  if (!evControl || DEMO) return;
   evControlDirty = false;
   const payload = {
     enabled:evControlCard.querySelector('#ev-enabled').checked,
     ...Object.fromEntries(Object.entries(evInputs).map(([key, input]) => [key, Number(input.value)]))
   };
   try {
-    const r = await fetch('/api/ev-control', {
+    const r = await fetchWithTimeout('/api/ev-control', {
       method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
-    });
+    }, 8000);
     if (!r.ok) throw new Error(await r.text() || r.status);
     setEvControl(await r.json());
   } catch (e) {
-    evStatus.textContent = tr('evSaveError', e.message || e);
+    if (!payload.enabled && (e instanceof TypeError || e.name === 'AbortError')) {
+      evControl = {...evControl, enabled:false, target_w:null,
+                   status:'EV control deactivated; checking charger settings',
+                   deactivating:true};
+      evStatus.textContent = tr('evStatusConnectionLost');
+    } else {
+      evStatus.textContent = tr('evSaveError', e.message || e);
+    }
   }
 }
 for (const input of Object.values(evInputs)) {
@@ -310,18 +395,20 @@ evControlCard.querySelector('#ev-enabled').addEventListener('change', saveEvCont
 function setChargerPolling(state) {
   chargerPolling = state || {available:false, paused:false};
   chargerControl.style.display = chargerPolling.available ? '' : 'none';
+  evControlCard.style.display = chargerPolling.available || evControl?.available ? '' : 'none';
   chargerToggle.checked = !chargerPolling.paused;
   chargerToggle.setAttribute('aria-label', tr('chargerPollingLabel'));
-  chargerToggle.disabled = evControl?.enabled === true;
+  chargerToggle.disabled = DEMO || evControl?.enabled === true;
   chargerNote.textContent = tr(chargerPolling.paused ? 'chargerPollingPaused' : 'chargerPollingActive');
 }
 chargerToggle.addEventListener('change', async () => {
+  if (DEMO) return;
   chargerToggle.disabled = true;
   try {
-    const r = await fetch('/api/charger-polling', {
+    const r = await fetchWithTimeout('/api/charger-polling', {
       method:'POST', headers:{'Content-Type':'application/json'},
       body:JSON.stringify({paused:!chargerToggle.checked})
-    });
+    }, 8000);
     if (!r.ok) throw new Error(r.status);
     setChargerPolling(await r.json());
   } catch (e) {
@@ -345,7 +432,8 @@ function setLanguage(code) {
   document.getElementById('range').setAttribute('aria-label', tr('rangeLabel'));
   document.getElementById('app-title').textContent = document.title;
   document.querySelector('meta[name="apple-mobile-web-app-title"]').content = document.title;
-  document.getElementById('dot').title = tr('connection');
+  document.getElementById('dot').title = tr(DEMO ? 'demoMode' : 'connection');
+  if (DEMO) document.getElementById('warn').textContent = tr('demoMode');
   for (const m of M) {
     m.name = tr(m.nameKey);
     if (m.noteKey) m.note = tr(m.noteKey);
@@ -360,10 +448,96 @@ function setLanguage(code) {
 }
 
 // ---- data
+async function fetchWithTimeout(url, options = {}, timeout = 8000) {
+  if (typeof AbortController === 'undefined') return fetch(url, options);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    return await fetch(url, {...options, signal:controller.signal});
+  } finally {
+    clearTimeout(timer);
+  }
+}
 async function getJSON(url) {
-  const r = await fetch(url, {cache:'no-store'});
+  const r = await fetchWithTimeout(url, {cache:'no-store'}, 8000);
   if (!r.ok) throw new Error(r.status);
   return r.json();
+}
+function demoSample(ts) {
+  const date = new Date(ts * 1000), hour = date.getHours() + date.getMinutes() / 60;
+  const daylight = Math.max(0, Math.sin(Math.PI * (hour - 5.5) / 14));
+  const pulse = (center, width, peak) => peak * Math.exp(-(((hour - center) / width) ** 2));
+  const weather = .96 + .045 * Math.sin(ts / 1100) + .028 * Math.sin(ts / 2100)
+    - .12 * pulse(10.2, .55, 1) - .09 * pulse(14.1, .4, 1);
+  const solar = Math.round(Math.min(6000, 6000 * daylight * Math.max(.7, weather)));
+  const base = 330 + 90 * Math.sin(ts / 1200) + 45 * Math.sin(ts / 370);
+  const heatPump = 390 + 110 * Math.sin(ts / 5300) + 70 * Math.sin(ts / 1800);
+  const induction = pulse(7.25, .16, 2100) + pulse(12.05, .13, 1800);
+  const oven = pulse(8.15, .22, 1100) + pulse(18.5, .3, 1800) + pulse(19.2, .2, 900);
+  const home = Math.round(base + heatPump + 70 * Math.sin(ts / 1700) + induction + oven);
+  const charger = hour < 12.25 ? 0 : Math.round(Math.max(0, Math.min(6000, solar - home)));
+  const grid = home + charger - solar;
+  const phase_l1 = Math.round(base / 3 + heatPump - solar / 3);
+  const phase_l2 = Math.round(base / 3 + induction + oven - solar / 3);
+  const phase_l3 = grid - phase_l1 - phase_l2;
+  const random = Math.abs(Math.sin(ts * 12.9898) * 43758.5453) % 1;
+  const water = ts % 300 === 0 ? Math.round((random < .35 ? 0 : 120 + random * 700)
+    + pulse(7.5, .28, 2100) + pulse(12.15, .24, 2500) + pulse(18.7, .3, 1800)) : 0;
+  return [ts, grid, solar, charger, home, water, phase_l1, phase_l2, phase_l3];
+}
+function appendDemoSample(ts) {
+  const row = demoSample(ts);
+  T.push(row[0]);
+  for (let i = 0; i < V.length; i++) V[i].push(row[i + 1]);
+  since = ts;
+}
+function loadDemoHistory() {
+  const end = Math.floor(demoNow() / 10) * 10;
+  now = demoNow();
+  for (let ts = end - 86400; ts <= end; ts += 10) appendDemoSample(ts);
+  wAt = Math.floor(now / wInt) * wInt;
+  S = [];
+  const start = end - 86400;
+  const batteryLevel = ts => {
+    const date = new Date(ts * 1000), h = date.getHours() + date.getMinutes() / 60;
+    if (h < 6) return 60;
+    if (h < 12.25) return 60 - 18 * (h - 6) / 6.25;
+    if (h < 16) return 42 + 18 * (h - 12.25) / 3.75;
+    return 60;
+  };
+  for (let ts = start; ts <= end; ts += 1800) {
+    S.push([ts, Math.round(batteryLevel(ts))]);
+  }
+  S.push([now, Math.round(batteryLevel(now))]);
+  socOn = true;
+  const peakAt = new Date(start * 1000);
+  peakAt.setDate(Math.max(1, peakAt.getDate() - 1));
+  peakAt.setHours(18, 15, 0, 0);
+  const pad = n => String(n).padStart(2, '0');
+  peak = {w:4200, at:`${peakAt.getFullYear()}-${pad(peakAt.getMonth() + 1)}-${pad(peakAt.getDate())}T18:15`, avg:1550};
+  carDistance = {km:12.4, at:now, name:'Home'};
+  evControl = {
+    available:true, enabled:true, max_w:6000, quarter_limit_w:4200,
+    minimum_possible_w:1380, current_step_w:230, injection_w:0, minimum_w:1380,
+    target_w:demoSample(Math.floor(now / 10) * 10)[3],
+    status:'Charging speed calculated', managed:true, deactivating:false
+  };
+  setSrc({grid:true, solar:true, charger:true, water:true}, true,
+    {l1:'Heat pump', l2:'Induction hob, oven', l3:'EV charger'});
+  setChargerPolling({available:true, paused:false});
+  setLanguage('en');
+}
+function updateDemo() {
+  now = demoNow();
+  const ts = Math.floor(now / 10) * 10;
+  if (T[T.length - 1] < ts) appendDemoSample(ts);
+  wAt = Math.floor(now / wInt) * wInt;
+  const hour = new Date(now * 1000).getHours() + new Date(now * 1000).getMinutes() / 60;
+  const level = hour < 6 ? 60 : hour < 12.25 ? 60 - 18 * (hour - 6) / 6.25
+    : hour < 16 ? 42 + 18 * (hour - 12.25) / 3.75 : 60;
+  if (now - S[S.length - 1][0] >= 1800) S.push([now, Math.round(level)]);
+  else S[S.length - 1] = [now, Math.round(level)];
+  evControl.target_w = demoSample(ts)[3];
 }
 async function loadHistory() {
   const d = await getJSON('/api/history');
@@ -385,7 +559,9 @@ function setSrc(src, threePhase, appliances) {
   renderPhaseLegend();
   for (const m of M) if (m.k === 'water') { m.hidden = !('water' in src); m.sec.style.display = m.hidden ? 'none' : ''; }
   const bad = Object.keys(src).filter(k => !src[k]).map(k => tr(SRC_KEY[k] || k));
-  document.getElementById('warn').textContent = bad.length ? tr('noSources', bad.join(', ')) : '';
+  const warning = document.getElementById('warn');
+  warning.textContent = DEMO ? tr('demoMode') : bad.length ? tr('noSources', bad.join(', ')) : '';
+  warning.className = DEMO ? 'demo' : '';
 }
 function renderPhaseLegend() {
   const m = M.find(x => x.phases);
@@ -411,18 +587,24 @@ function trim() {
 }
 async function tick() {
   const t0 = performance.now(), dot = document.getElementById('dot');
-  try {
-    if (since === null) await loadHistory();
-    else {
-      const d = await getJSON('/api/live?since=' + since);
-      if (d.reload) await loadHistory();
+  if (DEMO) {
+    if (since === null) loadDemoHistory();
+    else updateDemo();
+    trim(); dot.className = 'dot'; render();
+  } else {
+    try {
+      if (since === null) await loadHistory();
       else {
-        for (const s of d.samples) { T.push(s[0]); for (let j = 0; j < 8; j++) V[j].push(s[j+1]); since = s[0]; }
-        now = d.now; wAt = d.water_at; wInt = d.water_interval || wInt; extras(d); setSrc(d.src, d.three_phase, d.appliances); setChargerPolling(d.charger_polling);
+        const d = await getJSON('/api/live?since=' + since);
+        if (d.reload) await loadHistory();
+        else {
+          for (const s of d.samples) { T.push(s[0]); for (let j = 0; j < 8; j++) V[j].push(s[j+1]); since = s[0]; }
+          now = d.now; wAt = d.water_at; wInt = d.water_interval || wInt; extras(d); setSrc(d.src, d.three_phase, d.appliances); setChargerPolling(d.charger_polling);
+        }
       }
-    }
-    trim(); dot.className = 'dot on'; render();
-  } catch (e) { dot.className = 'dot off'; }
+      trim(); dot.className = 'dot on'; render();
+    } catch (e) { dot.className = 'dot off'; }
+  }
   setTimeout(tick, Math.max(0, 1000 - (performance.now() - t0)));
 }
 
@@ -535,8 +717,16 @@ const stackLayers = () => {            // [home, total with known distribution, 
 // ---- render
 function renderPeak() {
   const el = document.getElementById('peak');
-  if (!peak || peak.w == null) { el.style.display = 'none'; return; }
   el.style.display = '';
+  if (!peak || peak.w == null) {
+    el.querySelector('.val').textContent = '–';
+    el.querySelector('.sub').textContent = tr('peakWait');
+    const bar = el.querySelector('.bar i');
+    bar.style.width = '0';
+    bar.className = '';
+    el.querySelector('.note').textContent = '';
+    return;
+  }
   let when = '';
   const mt = (peak.at || '').match(/^(\d+)-(\d+)-(\d+)T(\d+):(\d+)/);
   if (mt) {

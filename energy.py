@@ -45,7 +45,7 @@ acc: dict = {}              # volume sources: amount reported since the last sam
 ACCUMULATE = ("water",)
 intervals: dict = {}        # source -> seconds between polls (default 1)
 water_info: dict = {"at": None, "interval": 300}  # time of the latest meter report, seconds between reports
-peak_info: dict = {}        # monthly peak (capacity tariff) from the P1: w, at (local ISO time), avg, seen
+peak_info: dict = {}        # monthly peak (capacity tariff) from the P1: w, at (local ISO time), seen
 soc_events: list = []       # [(timestamp, percent)] battery charge of the car, newest last
 soc_on = False              # BMW CarData configured
 soc_path = None
@@ -66,7 +66,7 @@ ev_control_settings: dict = {}
 ev_control_active = False
 ev_control_recovery = False
 ev_control_max_w = 0
-ev_control_runtime: dict = {"target_w": None, "status": "waiting", "managed": False}
+ev_control_runtime: dict = {"target_w": None, "status": "waiting", "managed": False, "deactivating": False}
 alfen_control_config: dict = {}
 EV_CONTROL_MIN_A = 6
 EV_CONTROL_VOLTAGE = 230
@@ -185,9 +185,8 @@ def peak_update(d: dict) -> None:
         at = datetime.strptime(f"{int(d['montly_power_peak_timestamp']):012d}", "%y%m%d%H%M%S").isoformat()
     except (KeyError, TypeError, ValueError):
         at = None
-    avg = d.get("active_power_average_w")
     with lock:
-        peak_info.update(w=float(d["montly_power_peak_w"]), at=at, avg=None if avg is None else float(avg), seen=time.time())
+        peak_info.update(w=float(d["montly_power_peak_w"]), at=at, seen=time.time())
 
 
 def make_grid(p1: P1):
@@ -199,8 +198,6 @@ def make_grid(p1: P1):
                   "three_phase": all(d.get(f"active_power_l{i}_w") is not None for i in range(1, 4)),
                   **{f"phase_l{i}": float(d[f"active_power_l{i}_w"])
                      for i in range(1, 4) if d.get(f"active_power_l{i}_w") is not None}}
-        if d.get("active_power_average_w") is not None:
-            values["quarter_avg"] = float(d["active_power_average_w"])
         return values
     return read
 
@@ -291,14 +288,16 @@ def make_alfen(cfg: dict):
                     break
             else:
                 raise IOError(f"property {prop} not in response")
-            if "password" in cfg and cfg.get("logout", True):
-                logout()
             return value
         except Exception:
             if st["conn"]:
                 st["conn"].close()
                 st["conn"] = None
             raise
+        finally:
+            # also after a failed read, otherwise the session slot leaks
+            if st["logged_in"] and "password" in cfg and cfg.get("logout", True):
+                logout()
 
     def control_request(method: str, path: str, body=None, allow_bad_request: bool = False) -> None:
         try:
@@ -356,9 +355,9 @@ def make_alfen(cfg: dict):
         phases = int(cfg.get("phases", 1))
         voltage = int(cfg.get("voltage", EV_CONTROL_VOLTAGE))
         power_kw = amps * phases * voltage / 1000
-        message = f"EV control: Alfen laadlimiet ingesteld op {amps} A (ongeveer {power_kw:.1f} kW)"
+        message = f"EV control: Alfen charging limit set to {amps} A (approximately {power_kw:.1f} kW)"
         if service_mode:
-            message += "; Alfen Solar Charging uitgeschakeld"
+            message += "; Alfen Solar Charging disabled"
         log(message)
 
     def set_service_mode() -> None:
@@ -367,7 +366,7 @@ def make_alfen(cfg: dict):
             "3280_4": {"id": "3280_4", "value": 0},
         }
         control_request("POST", "/api/prop", values)
-        log("EV control: Alfen Solar Charging-modus uitgeschakeld")
+        log("EV control: Alfen Solar Charging mode disabled")
 
     def set_green_mode() -> None:
         values = {
@@ -503,14 +502,46 @@ def fresh(name: str, now: float):
     return r[0] if r and now - r[1] <= max(MAX_AGE, 2 * intervals.get(name, 1.0) + 2) else None
 
 
-def sampler() -> None:
+def quarter_grid_average(now: float):
+    """Average sampled grid power over the current clock-aligned quarter hour."""
+    quarter_start = int(now // 900) * 900
+    with lock:
+        rows = []
+        for row in reversed(samples):
+            if row[0] < quarter_start:
+                break
+            if row[0] <= now and row[1] is not None:
+                rows.append((row[0], row[1]))
+        rows.reverse()
+    elapsed = now - quarter_start
+    if elapsed <= 0 or not rows or rows[0][0] - quarter_start > MAX_AGE or now - rows[-1][0] > MAX_AGE:
+        return None
+
+    total = 0.0
+    previous_ts, previous_grid = rows[0]
+    if previous_ts - quarter_start > MAX_AGE:
+        return None
+    total += previous_grid * (previous_ts - quarter_start)
+    for ts, grid in rows[1:]:
+        if ts - previous_ts > MAX_AGE:
+            return None
+        total += previous_grid * (ts - previous_ts)
+        previous_ts, previous_grid = ts, grid
+    total += previous_grid * (now - previous_ts)
+    return total / elapsed
+
+
+def sampler(path: Path) -> None:
     last = 0
     while True:
         time.sleep(1.05 - (time.time() % 1))  # just after each wall-clock second
         now = time.time()
         ts = int(now)
-        if ts == last:
-            continue
+        if ts <= last:
+            if last - ts <= 5:
+                continue
+            compact(path, cutoff=ts)  # the clock stepped back (NTP sync): rewrite without future samples
+            log(f"clock stepped back {last - ts} s; discarded newer samples")
         last = ts
         with lock:
             v = {n: fresh(n, now) for n in sources}
@@ -619,13 +650,22 @@ def load(path: Path) -> None:
         n = src.stat().st_size // record.size
     except FileNotFoundError:
         return
+    if src.stat().st_size % record.size:
+        # torn write (power loss): drop the partial record, otherwise later appends are misaligned
+        with open(src, "r+b") as f:
+            f.truncate(n * record.size)
+        log(f"repaired {src}: removed a partial trailing record")
     keep = min(n, WINDOW)
     with open(src, "rb") as f:
         f.seek((n - keep) * record.size)
         data = f.read(keep * record.size)
     cutoff = time.time() - WINDOW
+    now = int(time.time())
+    has_future = False
     for ts, *vals in record.iter_unpack(data):
-        if ts > cutoff:
+        if ts > now:
+            has_future = True
+        if cutoff < ts <= now:
             vals = [None if x == NONE else x for x in vals]
             if src == older_legacy:
                 vals[4] = None
@@ -633,7 +673,7 @@ def load(path: Path) -> None:
                 vals.extend((None, None, None))
             samples.append((ts,) + tuple(vals))
     log(f"loaded {len(samples)} samples from {src}")
-    if old_format:
+    if old_format or has_future:
         compact(path)
 
 
@@ -645,22 +685,40 @@ def flush(path: Path) -> None:
     with io_lock:
         with lock:
             batch = pending[:]
-            pending.clear()
         if batch:
-            with open(path, "ab") as f:
-                f.write(pack(batch))
+            try:
+                with open(path, "ab") as f:
+                    f.write(pack(batch))
+                    f.flush()
+                    os.fsync(f.fileno())
+            except OSError as e:
+                log(f"cannot persist samples: {type(e).__name__}: {e}")
+            else:
+                with lock:
+                    del pending[:len(batch)]
 
 
-def compact(path: Path) -> None:
+def compact(path: Path, cutoff: int = None) -> None:
     """Rewrite the file with only the last 24 h (called hourly)."""
     with io_lock:
         with lock:
-            snap = list(samples)
-            pending.clear()  # already part of snap
+            snap = [s for s in samples if cutoff is None or s[0] < cutoff]
+            if cutoff is not None:
+                while samples and samples[-1][0] >= cutoff:
+                    samples.pop()
+                pending[:] = [r for r in pending if r[0] < cutoff]
         tmp = path.with_suffix(".tmp")
-        with open(tmp, "wb") as f:
-            f.write(pack(snap))
-        os.replace(tmp, path)
+        try:
+            with open(tmp, "wb") as f:
+                f.write(pack(snap))
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+        except OSError as e:
+            log(f"cannot compact samples: {type(e).__name__}: {e}")
+            return
+        with lock:
+            pending.clear()
 
 
 def persist_loop(path: Path) -> None:
@@ -677,7 +735,7 @@ def persist_loop(path: Path) -> None:
 def extras(history: bool = False) -> dict:
     """Monthly peak and car battery for the page."""
     with lock:
-        out = {"peak": {k: peak_info.get(k) for k in ("w", "at", "avg")} if peak_info else None,
+        out = {"peak": {k: peak_info.get(k) for k in ("w", "at")} if peak_info else None,
                "soc_on": soc_on, "soc_last": list(soc_events[-1]) if soc_events else None}
         if car_position and reference_position:
             ts, latitude, longitude = car_position
@@ -692,6 +750,8 @@ def extras(history: bool = False) -> dict:
             ev = [list(e) for e in soc_events if e[0] > cutoff]
             before = [list(e) for e in soc_events if e[0] <= cutoff][-1:]
             out["soc"] = before + ev
+    if out["peak"] is not None:
+        out["peak"]["avg"] = quarter_grid_average(time.time())
     out["ev_control"] = ev_control_snapshot()
     return out
 
@@ -770,7 +830,9 @@ def ev_control_snapshot() -> dict:
         monthly_peak = peak_info.get("w", 0) or 0
     with ev_control_lock:
         active = ev_control_active
-    if not active:
+    with ev_control_lock:
+        deactivating = ev_control_runtime["deactivating"]
+    if not active and not deactivating:
         target_w, status, _amps = calculate_ev_target()
     with ev_control_lock:
         state = {
@@ -785,7 +847,7 @@ def ev_control_snapshot() -> dict:
             **ev_control_settings,
             **ev_control_runtime,
         }
-        if not ev_control_active:
+        if not ev_control_active and not state["deactivating"]:
             state.update(target_w=target_w, status=status)
     return state
 
@@ -795,15 +857,15 @@ def calculate_ev_target(now: float = None) -> tuple:
     with lock:
         grid = fresh("grid", now)
         charger_w = fresh("charger", now)
-        quarter_avg = fresh("quarter_avg", now)
         monthly_peak = peak_info.get("w", 0) or 0
+    quarter_avg = quarter_grid_average(now)
     with ev_control_lock:
         settings = dict(ev_control_settings)
         maximum_w = ev_control_max_w
         phases = int(alfen_control_config.get("phases", 1))
         voltage = int(alfen_control_config.get("voltage", EV_CONTROL_VOLTAGE))
     if grid is None or charger_w is None or quarter_avg is None:
-        return None, "Waiting for valid P1 and charger readings", None
+        return None, "Waiting for valid P1, charger, and quarter-hour samples", None
 
     unit_w = phases * voltage
     physical_minimum_w = EV_CONTROL_MIN_A * unit_w
@@ -824,8 +886,10 @@ def calculate_ev_target(now: float = None) -> tuple:
     target_w = min(maximum_w, solar_target, allowed_w)
     amps = int(target_w // unit_w)
     target_w = amps * unit_w
-    if target_w < minimum_w:
+    if target_w < physical_minimum_w:
         return 0, "Quarter-hour limit reached; charging paused", 0
+    if target_w < minimum_w:
+        return target_w, "Quarter-hour limit reduced charging below configured minimum", amps
     return target_w, "Charging speed calculated", amps
 
 
@@ -882,14 +946,43 @@ def ev_control_loop() -> None:
                     managed = True
                 else:
                     if was_active or ev_control_recovery:
+                        with ev_control_lock:
+                            ev_control_runtime.update(
+                                status="Disabling EV control: setting safe charging limit",
+                                deactivating=True,
+                            )
                         charger.set_current(ev_control_safe_amps(settings))
+                        log("EV control: safe charging limit set during deactivation")
+                        with ev_control_lock:
+                            ev_control_runtime.update(
+                                status="Disabling EV control: restoring Green charging mode"
+                            )
                         charger.set_green_mode()
+                        log("EV control: Green charging mode restored during deactivation")
+                        with ev_control_lock:
+                            ev_control_runtime.update(
+                                status="Disabling EV control: clearing charging pause"
+                            )
                         charger.set_paused(False)
+                        log("EV control: charging pause cleared; deactivation complete")
                         last_amps = None
                         was_active = False
                         mode_disabled = False
                         if ev_control_recovery:
                             save_ev_control_settings(settings, False)
+                        with ev_control_lock:
+                            ev_control_runtime.update(
+                                status="EV control disabled; charger settings restored",
+                                deactivating=False,
+                            )
+                        status = "EV control disabled; charger settings restored"
+                    else:
+                        with ev_control_lock:
+                            ev_control_runtime.update(
+                                status="EV control disabled; charger settings restored",
+                                deactivating=False,
+                            )
+                        status = "EV control disabled; charger settings restored"
                     managed = False
             with ev_control_lock:
                 ev_control_runtime.update(target_w=target_w, status=status, managed=managed)
@@ -901,8 +994,9 @@ def ev_control_loop() -> None:
 
 
 def charger_polling_state() -> dict:
-    with charger_poll_lock:
-        return {"available": "charger" in sources, "paused": charger_poll_paused}
+    # No lock: the pollers hold charger_poll_lock for the whole Alfen exchange (seconds),
+    # and reading one bool is atomic. Taking the lock here stalled /api/live every poll.
+    return {"available": "charger" in sources, "paused": charger_poll_paused}
 
 
 def three_phase_available() -> bool:
@@ -911,7 +1005,12 @@ def three_phase_available() -> bool:
         return "grid" in sources and fresh("three_phase", now) is True
 
 
-def history_payload() -> dict:
+HISTORY_CACHE_S = 10  # the 24 h bucketing is costly; several tabs/reloads share one result
+_history_cache: tuple = (0.0, None)
+_history_mu = threading.Lock()
+
+
+def build_history() -> dict:
     now = int(time.time())
     cutoff = now - WINDOW
     with lock:
@@ -934,6 +1033,18 @@ def history_payload() -> dict:
             for k in keys
         ]
     out["until"] = snap[-1][0] if snap else now - 1
+    return out
+
+
+def history_payload() -> dict:
+    global _history_cache
+    with _history_mu:  # one build at a time; the others reuse it
+        built_at, cached = _history_cache
+        if cached is None or time.monotonic() - built_at >= HISTORY_CACHE_S:
+            cached = build_history()
+            _history_cache = (time.monotonic(), cached)
+    now = int(time.time())
+    out = dict(cached)  # "until" belongs to the cached buckets, so /api/live continues without a gap
     out["water_at"] = int(water_info["at"]) if water_info["at"] else None
     out["water_interval"] = water_info["interval"]
     out["now"] = now
@@ -949,7 +1060,7 @@ def history_payload() -> dict:
 def live_payload(since: int) -> dict:
     now = int(time.time())
     out: list = []
-    reload = since < now - 120  # client was away too long (or just started): refetch history
+    reload = since < now - 120 or since > now + 5  # client away too long, just started, or clock stepped back: refetch history
     if not reload:
         with lock:
             for s in reversed(samples):
@@ -972,6 +1083,7 @@ def source_status() -> dict:
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"  # keep-alive: one TCP connection for the 1 Hz polling
+    timeout = 30  # drop idle connections (a vanished phone otherwise keeps a thread forever)
 
     def log_message(self, *args) -> None:
         pass
@@ -1017,6 +1129,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         global charger_poll_paused, ev_control_active, ev_control_settings
         url = urlparse(self.path)
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = -1
+        if not 0 < length <= 1024:
+            self.close_connection = True  # body not consumed: don't reuse this connection
+            self.reply(b"invalid request size", "text/plain", 400)
+            return
+        raw = self.rfile.read(length)  # always consume the body so keep-alive stays in sync
         if url.path not in ("/api/charger-polling", "/api/ev-control"):
             self.reply(b"not found", "text/plain", 404)
             return
@@ -1024,11 +1145,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(b"expected application/json", "text/plain", 415)
             return
         try:
-            length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 1024:
-                raise ValueError("invalid request size")
-            body = json.loads(self.rfile.read(length))
-        except (ValueError, json.JSONDecodeError):
+            body = json.loads(raw)
+        except ValueError:
             self.reply(b"invalid JSON request", "text/plain", 400)
             return
         if url.path == "/api/ev-control":
@@ -1066,6 +1184,20 @@ class Handler(BaseHTTPRequestHandler):
                 with ev_control_lock:
                     ev_control_settings = settings
                     ev_control_active = body["enabled"]
+                    if not body["enabled"]:
+                        log("EV control: deactivation requested; waiting for charger commands")
+                        ev_control_runtime.update(
+                            target_w=None,
+                            status="Disabling EV control: waiting for charger requests",
+                            managed=False,
+                            deactivating=True,
+                        )
+                    else:
+                        ev_control_runtime.update(
+                            status="Automatic control is starting",
+                            managed=True,
+                            deactivating=False,
+                        )
             self.reply(json.dumps(ev_control_snapshot()).encode(), "application/json")
             return
         if not isinstance(body, dict) or type(body.get("paused")) is not bool:
@@ -1170,7 +1302,7 @@ def main() -> None:
         threading.Thread(target=poller, args=(name, read), daemon=True).start()
     if "charger" in sources:
         threading.Thread(target=ev_control_loop, daemon=True).start()
-    threading.Thread(target=sampler, daemon=True).start()
+    threading.Thread(target=sampler, args=(path,), daemon=True).start()
     threading.Thread(target=persist_loop, args=(path,), daemon=True).start()
 
     try:
