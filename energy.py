@@ -49,6 +49,15 @@ peak_info: dict = {}        # monthly peak (capacity tariff) from the P1: w, at 
 soc_events: list = []       # [(timestamp, percent)] battery charge of the car, newest last
 soc_on = False              # BMW CarData configured
 soc_path = None
+bmw_charge_limit: tuple = None  # (timestamp, percent), BMW-configured target SoC
+soc_energy_cache: dict = {
+    "soc_ts": None, "last_ts": None, "last_w": None, "wh": 0.0, "complete": False,
+}
+soc_energy_lock = threading.Lock()
+soc_refresh_guard = False
+soc_refresh_report_ts = None
+soc_refresh_last_at = None
+soc_refresh_until = None
 car_position: tuple = None  # (timestamp, latitude, longitude), in memory only
 reference_position: tuple = None  # (latitude, longitude), from config
 reference_name = "reference point"
@@ -276,19 +285,25 @@ def make_alfen(cfg: dict):
         try:
             if "password" in cfg and not st["logged_in"]:
                 login()
-            resp, data = request("GET", f"/api/prop?ids={prop}")
+            ids = ",".join(dict.fromkeys((prop, "2129_0")))
+            resp, data = request("GET", f"/api/prop?ids={ids}")
             if resp.status in (401, 403) and "password" in cfg:  # session expired
                 login()
-                resp, data = request("GET", f"/api/prop?ids={prop}")
+                resp, data = request("GET", f"/api/prop?ids={ids}")
             if resp.status != 200:
                 raise IOError(f"HTTP {resp.status}")
+            power = None
+            limit = None
             for p in json.loads(data)["properties"]:
                 if p["id"] == prop:
-                    value = float(p["value"])
-                    break
-            else:
+                    power = float(p["value"])
+                elif p["id"] == "2129_0":
+                    limit = float(p["value"])
+            if power is None:
                 raise IOError(f"property {prop} not in response")
-            return value
+            if limit is None:
+                return power
+            return {"charger": power, "charger_current_limit_a": limit}
         except Exception:
             if st["conn"]:
                 st["conn"].close()
@@ -606,14 +621,34 @@ def position_load(path: Path) -> None:
 
 
 def soc_add(ts: float, value: float, key: str = "") -> None:
+    global soc_refresh_guard, soc_refresh_report_ts
     ts = int(ts)
     with lock:
         if soc_events and ts <= soc_events[-1][0]:
             return  # older or duplicate report
         soc_events.append((ts, round(value, 1)))
+    log(f"EV control: BMW SoC updated to {value:.1f}% ({key or 'CarData'})")
+    with ev_control_lock:
+        if soc_refresh_guard and soc_refresh_report_ts is not None and ts > soc_refresh_report_ts:
+            soc_refresh_guard = False
+            soc_refresh_report_ts = None
+            log("EV control: received fresh BMW battery state; grid charging may resume below the configured threshold")
+            if ev_control_file is not None:
+                save_ev_control_settings(ev_control_settings)
     if soc_path:
         with io_lock, open(soc_path, "a") as f:
             f.write(json.dumps([ts, round(value, 1)]) + "\n")
+
+
+def bmw_charge_limit_add(ts: float, value: float, key: str = "") -> None:
+    global bmw_charge_limit
+    if not math.isfinite(value) or not 0 <= value <= 100:
+        log(f"EV control: invalid BMW charge limit {value!r} from {key}")
+        return
+    with lock:
+        if bmw_charge_limit is None or ts >= bmw_charge_limit[0]:
+            bmw_charge_limit = (int(ts), round(value, 1))
+    log(f"EV control: BMW configured charge limit is {value:.1f}%")
 
 
 def soc_load(path: Path) -> None:
@@ -735,8 +770,9 @@ def persist_loop(path: Path) -> None:
 def extras(history: bool = False) -> dict:
     """Monthly peak and car battery for the page."""
     with lock:
-        out = {"peak": {k: peak_info.get(k) for k in ("w", "at")} if peak_info else None,
-               "soc_on": soc_on, "soc_last": list(soc_events[-1]) if soc_events else None}
+        out = {"peak": {k: peak_info.get(k) for k in ("w", "at", "avg")} if peak_info else None,
+               "soc_on": soc_on, "soc_last": list(soc_events[-1]) if soc_events else None,
+               "soc_charge_limit": list(bmw_charge_limit) if bmw_charge_limit else None}
         if car_position and reference_position:
             ts, latitude, longitude = car_position
             lat1, lon1 = map(math.radians, reference_position)
@@ -753,6 +789,7 @@ def extras(history: bool = False) -> dict:
     if out["peak"] is not None:
         out["peak"]["avg"] = quarter_grid_average(time.time())
     out["ev_control"] = ev_control_snapshot()
+    out["charger_session"] = charger_session_snapshot()
     return out
 
 
@@ -777,23 +814,31 @@ def validate_ev_settings(settings: dict, minimum_w: int, maximum_w: int) -> dict
     if not isinstance(settings, dict):
         raise ValueError("settings must be an object")
     values = {}
-    for key, low, high in (("injection_w", 0, 1400), ("minimum_w", minimum_w, maximum_w)):
-        value = settings.get(key)
+    for key, low, high, default in (
+        ("injection_w", 0, 1400, 0),
+        ("minimum_w", minimum_w, maximum_w, minimum_w),
+        ("free_charge_to_pct", 30, 100, 80),
+    ):
+        value = settings.get(key, default)
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or int(value) != value:
             raise ValueError(f"{key} must be a whole number")
         if not low <= value <= high:
-            raise ValueError(f"{key} must be between {low} and {high} W")
+            unit = "%" if key == "free_charge_to_pct" else "W"
+            raise ValueError(f"{key} must be between {low} and {high}{unit}")
+        if key == "free_charge_to_pct" and value % 5:
+            raise ValueError(f"{key} must use 5% steps")
         values[key] = int(value)
     return values
 
 
 def setup_ev_control(alfen_cfg: dict, data_dir: Path) -> None:
     global ev_control_file, ev_control_settings, ev_control_max_w, ev_control_active
-    global alfen_control_config, ev_control_recovery
+    global alfen_control_config, ev_control_recovery, soc_refresh_guard
+    global soc_refresh_report_ts, soc_refresh_last_at, soc_refresh_until
     minimum_w, ev_control_max_w, _unit_w = ev_control_limits(alfen_cfg)
     alfen_control_config = dict(alfen_cfg)
     ev_control_file = data_dir / "ev-control.json"
-    defaults = {"injection_w": 0, "minimum_w": minimum_w}
+    defaults = {"injection_w": 0, "minimum_w": minimum_w, "free_charge_to_pct": 80}
     try:
         saved = json.loads(ev_control_file.read_text())
     except FileNotFoundError:
@@ -803,6 +848,17 @@ def setup_ev_control(alfen_cfg: dict, data_dir: Path) -> None:
     if not isinstance(saved, dict) or type(saved.get("managed", False)) is not bool:
         sys.exit(f"invalid EV control settings in {ev_control_file}: expected an object")
     ev_control_recovery = saved.pop("managed", False)
+    refresh_values = {}
+    for key in ("soc_refresh_at", "soc_refresh_until", "soc_refresh_soc_ts"):
+        value = saved.pop(key, None)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
+                                  or value < 0 or value > 4102444800 or not math.isfinite(value)):
+            sys.exit(f"invalid {key} in {ev_control_file}: expected a non-negative timestamp")
+        refresh_values[key] = value
+    soc_refresh_last_at = refresh_values["soc_refresh_at"]
+    soc_refresh_until = refresh_values["soc_refresh_until"]
+    soc_refresh_report_ts = refresh_values["soc_refresh_soc_ts"]
+    soc_refresh_guard = soc_refresh_report_ts is not None
     saved.pop("quarter_limit_w", None)
     try:
         ev_control_settings = validate_ev_settings({**defaults, **saved}, minimum_w, ev_control_max_w)
@@ -819,8 +875,16 @@ def save_ev_control_settings(settings: dict, managed=None) -> None:
     if managed is None:
         managed = ev_control_recovery
     tmp = ev_control_file.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"managed": managed, **settings}, indent=2) + "\n")
-    os.replace(tmp, ev_control_file)
+    state = {
+        "managed": managed,
+        "soc_refresh_at": soc_refresh_last_at,
+        "soc_refresh_until": soc_refresh_until,
+        "soc_refresh_soc_ts": soc_refresh_report_ts,
+        **settings,
+    }
+    with io_lock:
+        tmp.write_text(json.dumps(state, indent=2) + "\n")
+        os.replace(tmp, ev_control_file)
     ev_control_recovery = managed
 
 
@@ -852,6 +916,99 @@ def ev_control_snapshot() -> dict:
     return state
 
 
+def charger_session_snapshot() -> dict:
+    """Summarize the Alfen socket state from readings we already collect."""
+    now = time.time()
+    with lock:
+        charger = latest.get("charger")
+        limit = latest.get("charger_current_limit_a")
+    with ev_control_lock:
+        ev_active = ev_control_active
+        ev_status = ev_control_runtime["status"]
+        ev_target = ev_control_runtime["target_w"]
+    if charger is None or now - charger[1] > MAX_AGE * 2:
+        return {"status": "offline", "power_w": None, "current_limit_a": None}
+    power = float(charger[0])
+    limit_a = float(limit[0]) if limit is not None and now - limit[1] <= MAX_AGE * 2 else None
+    reported_soc = soc_events[-1][1] if soc_events else None
+    target_soc = bmw_charge_limit[1] if bmw_charge_limit else None
+    charging_complete = reported_soc is not None and target_soc is not None and reported_soc >= target_soc
+
+    if ev_active and ev_target == 0:
+        status = "finished" if charging_complete else "paused"
+    elif power >= 50:
+        status = "charging"
+    elif limit_a is not None and limit_a <= 0.1:
+        status = "disconnected"
+    else:
+        status = "finished" if charging_complete else "ready"
+    return {"status": status, "power_w": power, "current_limit_a": limit_a}
+
+
+def estimated_ev_soc(now: float) -> tuple:
+    """Estimate SoC by treating each delivered kWh as one percentage point."""
+    with soc_energy_lock:
+        with lock:
+            if not soc_events:
+                return None, None, False
+            soc_ts, reported_soc = soc_events[-1]
+            latest_charger = latest.get("charger")
+            reset = soc_energy_cache["soc_ts"] != soc_ts
+            if reset:
+                all_rows = list(samples)
+                previous = next((row for row in reversed(all_rows) if row[0] <= soc_ts), None)
+                points = [row for row in all_rows if row[0] > (previous[0] if previous else soc_ts)]
+            else:
+                points = []
+                for row in reversed(samples):
+                    if row[0] <= soc_energy_cache["last_ts"]:
+                        break
+                    points.append(row)
+                points.reverse()
+
+        if reset:
+            complete = True
+            if previous is not None:
+                base_ts, base_w = previous[0], max(0, previous[3]) if previous[3] is not None else None
+                complete = base_w is not None and soc_ts - base_ts <= 15
+            elif points and points[0][0] - soc_ts <= 15 and points[0][3] is not None:
+                base_ts, base_w = soc_ts, None
+            else:
+                base_ts, base_w, complete = soc_ts, None, False
+            soc_energy_cache.update(soc_ts=soc_ts, last_ts=base_ts, last_w=base_w, wh=0.0, complete=complete)
+
+        last_ts = soc_energy_cache["last_ts"]
+        last_w = soc_energy_cache["last_w"]
+        for row in points:
+            ts, watts = row[0], max(0, row[3]) if row[3] is not None else None
+            if ts <= last_ts:
+                continue
+            if last_w is None:
+                if watts is None or ts - soc_ts > 15:
+                    soc_energy_cache["complete"] = False
+                last_ts, last_w = ts, watts
+                continue
+            dt = ts - last_ts
+            if dt > 15 or watts is None or last_w is None:
+                soc_energy_cache["complete"] = False
+            elif soc_energy_cache["complete"]:
+                soc_energy_cache["wh"] += (last_w + watts) * 0.5 * dt / 3600
+            last_ts, last_w = ts, watts
+        if latest_charger and latest_charger[1] > last_ts:
+            ts = latest_charger[1]
+            watts = max(0, latest_charger[0])
+            dt = ts - last_ts
+            if dt > 15 or watts is None or last_w is None:
+                soc_energy_cache["complete"] = False
+            elif soc_energy_cache["complete"]:
+                soc_energy_cache["wh"] += (last_w + watts) * 0.5 * dt / 3600
+            last_ts, last_w = ts, watts
+        soc_energy_cache["last_ts"], soc_energy_cache["last_w"] = last_ts, last_w
+        complete = soc_energy_cache["complete"]
+        estimated = min(100.0, reported_soc + soc_energy_cache["wh"] / 1000) if complete else None
+    return reported_soc, estimated, complete
+
+
 def calculate_ev_target(now: float = None) -> tuple:
     now = time.time() if now is None else now
     with lock:
@@ -872,12 +1029,41 @@ def calculate_ev_target(now: float = None) -> tuple:
     minimum_w = settings["minimum_w"]
     export_w = max(0.0, -grid)
     charging = charger_w >= physical_minimum_w * 0.5
-    if not charging and settings["injection_w"] > 0 and export_w < settings["injection_w"]:
-        return 0, "Configured export threshold not reached", 0
-    if charging and settings["injection_w"] > 0 and charger_w - grid < settings["injection_w"]:
-        return 0, "Available solar surplus below export threshold; charging paused", 0
+    reported_soc, estimated_soc, estimate_complete = estimated_ev_soc(now) if soc_on else (None, None, False)
+    with lock:
+        reported_soc_ts = soc_events[-1][0] if soc_events else None
+    with ev_control_lock:
+        refresh_guard = soc_refresh_guard
+    free_charge_to_pct = settings["free_charge_to_pct"]
+    soc_age = now - reported_soc_ts if reported_soc_ts is not None else None
+    soc_is_fresh = soc_age is not None and 0 <= soc_age <= 1800
+    soc_status = None
+    solar_export_required = (
+        not soc_on or not soc_is_fresh or reported_soc is None or refresh_guard or
+        max(reported_soc, estimated_soc or 0) >= free_charge_to_pct
+    )
+    if solar_export_required:
+        if not soc_on or reported_soc is None:
+            soc_status = "BMW battery data unavailable; charging requires configured solar export"
+        elif not soc_is_fresh:
+            soc_status = "BMW battery data is stale; charging requires configured solar export"
+        elif refresh_guard:
+            soc_status = "Waiting for fresh BMW battery data; charging requires configured solar export"
+        else:
+            soc_status = "BMW free-charge threshold reached; charging requires configured solar export"
+        solar_surplus = max(0.0, charger_w - grid) if charging else export_w
+        required_surplus = max(1, settings["injection_w"])
+        if solar_surplus < required_surplus:
+            if charging and settings["injection_w"] > 0:
+                return 0, "Available solar surplus below export threshold; charging paused", 0
+            return 0, "Configured export threshold not reached", 0
+        solar_target = max(minimum_w, solar_surplus)
+    else:
+        solar_target = max(minimum_w, charger_w - grid) if charging else max(minimum_w, export_w)
+        if not estimate_complete:
+            soc_status = (f"BMW estimate unavailable; recent SoC {reported_soc:.1f}% is below "
+                          f"{free_charge_to_pct}% target; grid charging permitted")
 
-    solar_target = max(minimum_w, charger_w - grid) if charging else max(minimum_w, export_w)
     elapsed = now % 900
     remaining = max(1.0, 900 - elapsed)
     quarter_limit_w = max(3000, monthly_peak)
@@ -890,6 +1076,10 @@ def calculate_ev_target(now: float = None) -> tuple:
         return 0, "Quarter-hour limit reached; charging paused", 0
     if target_w < minimum_w:
         return target_w, "Quarter-hour limit reduced charging below configured minimum", amps
+    if solar_export_required:
+        return target_w, soc_status, amps
+    if soc_status:
+        return target_w, soc_status, amps
     return target_w, "Charging speed calculated", amps
 
 
@@ -900,9 +1090,18 @@ def ev_control_safe_amps(settings: dict = None) -> int:
 
 
 def ev_control_loop() -> None:
+    global soc_refresh_guard, soc_refresh_report_ts, soc_refresh_last_at, soc_refresh_until
     charger = sources["charger"]
     last_amps = None
     last_pause_command_at = -math.inf
+    with ev_control_lock:
+        last_soc_refresh_at = soc_refresh_last_at if soc_refresh_last_at is not None else -math.inf
+        soc_refresh_resume_at = soc_refresh_until if soc_refresh_until and soc_refresh_until > time.time() else None
+        soc_refresh_started_soc_ts = soc_refresh_report_ts
+        if soc_refresh_until is not None and soc_refresh_resume_at is None:
+            soc_refresh_until = None
+            save_ev_control_settings(ev_control_settings)
+    last_logged_decision = None
     was_active = False
     mode_disabled = False
     while True:
@@ -917,9 +1116,59 @@ def ev_control_loop() -> None:
                 with lock:
                     charger_w = fresh("charger", now)
                 if enabled:
+                    reported_soc, estimated_soc, estimate_complete = estimated_ev_soc(now) if soc_on else (None, None, False)
+                    if (soc_refresh_resume_at is None and soc_on and estimate_complete and reported_soc is not None
+                            and estimated_soc is not None and reported_soc < settings["free_charge_to_pct"]
+                            <= estimated_soc and charger_w is not None
+                            and charger_w >= EV_CONTROL_MIN_A * int(alfen_control_config.get("phases", 1)) *
+                            int(alfen_control_config.get("voltage", EV_CONTROL_VOLTAGE)) * 0.5
+                            and now - last_soc_refresh_at >= 1800):
+                        with lock:
+                            current_soc_ts = soc_events[-1][0] if soc_events else None
+                        with ev_control_lock:
+                            soc_refresh_guard = True
+                            soc_refresh_report_ts = current_soc_ts
+                            soc_refresh_last_at = now
+                            soc_refresh_until = now + 10
+                            save_ev_control_settings(ev_control_settings, managed=True)
+                        charger.set_paused(True)
+                        charger.set_green_mode()
+                        soc_refresh_started_soc_ts = current_soc_ts
+                        soc_refresh_resume_at = soc_refresh_until
+                        last_soc_refresh_at = now
+                        last_amps = 0
+                        mode_disabled = False
+                        log("EV control: briefly paused charging to request fresh BMW battery data")
+
+                    if soc_refresh_resume_at is not None and now < soc_refresh_resume_at:
+                        target_w, amps = 0, 0
+                        status = "Brief charging pause to refresh BMW battery data"
+                        if last_amps != 0:
+                            charger.set_paused(True)
+                            charger.set_green_mode()
+                        last_amps = 0
+                    else:
+                        if soc_refresh_resume_at is not None:
+                            soc_refresh_resume_at = None
+                            with ev_control_lock:
+                                soc_refresh_until = None
+                                save_ev_control_settings(ev_control_settings)
+                            with lock:
+                                report_updated = bool(
+                                    soc_events and soc_refresh_started_soc_ts is not None and
+                                    soc_events[-1][0] > soc_refresh_started_soc_ts
+                                )
+                            if report_updated:
+                                with ev_control_lock:
+                                    soc_refresh_guard = False
+                                    soc_refresh_report_ts = None
+                                    save_ev_control_settings(ev_control_settings)
+                        target_w, status, amps = calculate_ev_target(now)
                     if target_w is None:
                         target_w, amps = 0, 0
-                    if amps == 0:
+                    if soc_refresh_resume_at is not None:
+                        pass
+                    elif amps == 0:
                         physical_minimum_w = EV_CONTROL_MIN_A * int(alfen_control_config.get("phases", 1)) * int(
                             alfen_control_config.get("voltage", EV_CONTROL_VOLTAGE))
                         charger_started_while_paused = (
@@ -984,6 +1233,30 @@ def ev_control_loop() -> None:
                             )
                         status = "EV control disabled; charger settings restored"
                     managed = False
+            with lock:
+                report_soc = soc_events[-1][1] if soc_events else None
+                report_soc_ts = soc_events[-1][0] if soc_events else None
+                grid_w = fresh("grid", time.time())
+                charger_w = fresh("charger", time.time())
+            with ev_control_lock:
+                log_settings = dict(ev_control_settings)
+                log_threshold = log_settings.get("free_charge_to_pct")
+                log_injection = log_settings.get("injection_w")
+            decision = (status, target_w is None or target_w <= 0)
+            if decision != last_logged_decision:
+                decision_time = time.time()
+                estimated = estimated_ev_soc(decision_time)[1] if soc_on else None
+                soc_age = decision_time - report_soc_ts if report_soc_ts is not None else None
+                export_w = max(0, -grid_w) if grid_w is not None else None
+                soc_text = f"{report_soc}% (age={soc_age:.0f}s)" if soc_age is not None else "unavailable"
+                log(f"EV control: decision {'active' if enabled else 'dry run'}; target={target_w} W; "
+                    f"status={status}; BMW SoC={soc_text}")
+                log(
+                    f"EV control: readings grid={grid_w} W, export={export_w} W, charger={charger_w} W; "
+                    f"BMW estimate={estimated}%, "
+                    f"grid-free target={log_threshold}%, injection threshold={log_injection} W"
+                )
+                last_logged_decision = decision
             with ev_control_lock:
                 ev_control_runtime.update(target_w=target_w, status=status, managed=managed)
         except Exception as e:
@@ -1161,7 +1434,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 minimum_w, maximum_w, unit_w = ev_control_limits(alfen_control_config)
-                settings = validate_ev_settings(body, minimum_w, maximum_w)
+                with ev_control_lock:
+                    current_settings = dict(ev_control_settings)
+                settings = validate_ev_settings({**current_settings, **body}, minimum_w, maximum_w)
                 if settings["minimum_w"] % unit_w:
                     raise ValueError(f"minimum_w must use {unit_w} W current steps")
             except (TypeError, ValueError) as e:
@@ -1235,6 +1510,7 @@ class Server(ThreadingHTTPServer):
 # --------------------------------------------------------------------------- main
 def main() -> None:
     global soc_on, reference_position, reference_name, dashboard_language, dashboard_appliances
+    global soc_refresh_guard, soc_refresh_report_ts
     cfg_path = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "config.json"
     cfg = json.loads(cfg_path.read_text())
     dashboard_language = cfg.get("language", "nl")
@@ -1293,10 +1569,21 @@ def main() -> None:
         import bmw
         soc_on = True
         soc_load(data_dir / "soc.jsonl")
+        with lock:
+            latest_soc_ts = soc_events[-1][0] if soc_events else None
+        with ev_control_lock:
+            if (soc_refresh_guard and soc_refresh_report_ts is not None and latest_soc_ts is not None
+                    and latest_soc_ts > soc_refresh_report_ts):
+                soc_refresh_guard = False
+                soc_refresh_report_ts = None
+                log("EV control: saved BMW battery data is newer than the last refresh pause")
+                if ev_control_file is not None:
+                    save_ev_control_settings(ev_control_settings)
         if reference_position:
             position_load(data_dir / "car-position.json")
         stream = bmw.Stream(cfg["bmw"], bmw.Tokens(cfg["bmw"], data_dir / "bmw-tokens.json"),
-                            soc_add, log, position_add if reference_position else None)
+                            soc_add, log, position_add if reference_position else None,
+                            bmw_charge_limit_add)
         threading.Thread(target=stream.run, daemon=True).start()
     for name, read in sources.items():
         threading.Thread(target=poller, args=(name, read), daemon=True).start()

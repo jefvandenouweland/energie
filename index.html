@@ -46,15 +46,14 @@ section.balance{grid-column:1/-1}
 @media(min-width:1400px){
   #ev-control .charger-polling{flex-wrap:nowrap}
   #ev-control .charger-polling .sub{flex-basis:auto}
-  #ev-control .ev-settings{display:grid;grid-template-columns:minmax(120px,.5fr) repeat(2,minmax(320px,2fr)) minmax(180px,.8fr);grid-template-areas:"heading injection minimum target" "active injection minimum limit" "status status status status";align-items:center;gap:8px 20px}
-  #ev-control .ev-settings>.head{grid-area:heading}
+  #ev-control .ev-settings{display:grid;grid-template-columns:220px repeat(3,minmax(140px,1fr)) 180px;grid-template-areas:"heading injection free minimum output" "status status status status status";align-items:center;column-gap:12px;row-gap:10px}
+  #ev-control .ev-settings>.head{grid-area:heading;display:flex;align-items:center;flex-wrap:nowrap;gap:8px}
   #ev-control .ev-settings>.ev-injection{grid-area:injection}
   #ev-control .ev-settings>.ev-minimum{grid-area:minimum}
-  #ev-control .ev-settings>.ev-active{grid-area:active;margin:0}
-  #ev-control .ev-settings>.ev-target{grid-area:target;margin:0}
-  #ev-control .ev-settings>.ev-limit{grid-area:limit}
+  #ev-control .ev-settings>.ev-free-charge{grid-area:free}
+  #ev-control .ev-settings>.ev-output{grid-area:output;align-self:center}
   #ev-control .ev-settings>.ev-status{grid-area:status;margin:0}
-  #ev-control .ev-row{grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;margin:0}
+  #ev-control .ev-row{grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;margin:0;min-width:0}
   #ev-control .ev-row label{grid-column:1/-1}
   #ev-control .ev-row input{grid-column:1;grid-row:2}
   #ev-control .ev-row output{grid-column:2;grid-row:2}
@@ -70,21 +69,37 @@ section.balance{grid-column:1/-1}
 .control-toggle input:focus-visible+.switch{outline:2px solid var(--charger);outline-offset:2px}
 .control-toggle input:disabled+.switch{opacity:.55;cursor:wait}
 #ev-control{display:block}
+#charger-session-status{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border-radius:999px;background:var(--line);color:var(--mute);font-size:12px;font-weight:650}
+#charger-session-status::before{width:7px;height:7px;border-radius:50%;background:var(--mute);content:""}
+#charger-session-status.charging{background:color-mix(in srgb,var(--grid-out) 12%,var(--card));color:var(--grid-out)}
+#charger-session-status.charging::before{background:var(--grid-out)}
+#charger-session-status.paused{background:color-mix(in srgb,var(--solar) 14%,var(--card));color:var(--solar)}
+#charger-session-status.paused::before{background:var(--solar)}
+#charger-session-status.ready{background:color-mix(in srgb,var(--charger) 12%,var(--card));color:var(--charger)}
+#charger-session-status.ready::before{background:var(--charger)}
+#charger-session-status.finished{background:color-mix(in srgb,var(--soc) 12%,var(--card));color:var(--soc)}
+#charger-session-status.finished::before{background:var(--soc)}
+#charger-session-status.disconnected{background:var(--line);color:var(--mute)}
+#charger-session-status.disconnected::before{background:var(--mute)}
+#charger-session-status.offline{background:var(--line);color:var(--mute)}
 #ev-control .ev-row{display:grid;grid-template-columns:minmax(150px,1fr) minmax(140px,2fr) auto;align-items:center;gap:8px;margin:9px 0}
 #ev-control input[type=range]{width:100%;accent-color:var(--charger)}
 #ev-control output{min-width:76px;text-align:right;font-variant-numeric:tabular-nums}
 #ev-control .ev-status{margin:8px 0;color:var(--mute);font-size:13px}
 #ev-control .ev-active{margin-top:12px}
+#ev-control .ev-settings>.head .ev-active{margin:0;flex:none;white-space:nowrap}
 #ev-control .ev-target{margin:8px 0 2px;color:var(--charger);font-size:16px;font-weight:650;font-variant-numeric:tabular-nums}
 #ev-control .ev-limit{color:var(--mute);font-size:13px}
+#ev-control .ev-output{min-width:0}
 @media(min-width:1400px){
-  #ev-control .ev-settings{grid-template-columns:minmax(190px,.5fr) repeat(2,minmax(320px,2fr)) minmax(180px,.8fr)}
-  #ev-control .ev-active .control-toggle-label{white-space:nowrap}
   #ev-control .ev-row{grid-template-columns:minmax(0,1fr) auto}
   #ev-control .ev-row input{min-width:0}
 }
 @media(max-width:500px){#ev-control .ev-row{grid-template-columns:1fr auto}#ev-control .ev-row input{grid-column:1/-1;grid-row:2}}
 .head{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px}
+#ev-control .ev-settings>.head{flex-wrap:nowrap;align-items:center;gap:10px;min-height:44px}
+#ev-control .ev-settings>.head .name{line-height:1.15;white-space:nowrap}
+#ev-control .ev-settings>.head .ev-active{display:inline-flex;align-items:center;line-height:1;margin:0;flex:none}
 .phase-legend{display:flex;flex-wrap:wrap;gap:3px 12px;color:var(--mute);font-size:11px;padding-top:2px}
 .phase-legend:empty{display:none}
 .phase-legend span{white-space:nowrap}
@@ -108,7 +123,6 @@ canvas{display:block;width:100%;height:170px;touch-action:pan-y}
 .summary-item.solar .summary-value,.summary-item.self .summary-value{color:var(--solar)}
 .summary-bar{height:3px;margin-top:5px;overflow:hidden;border-radius:2px;background:var(--line)}
 .summary-bar i{display:block;width:0;height:100%;border-radius:2px;background:var(--solar)}
-.summary-note{grid-column:1/-1;color:var(--mute);font-size:11px}
 @media(max-width:700px){.summary{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.summary-item{padding:6px 7px}.summary-value{font-size:15px}}
 </style>
 </head>
@@ -132,7 +146,14 @@ const TEXT = {
     chargerPollingActive:'Uitlezen actief. Pauzeren maakt de verbinding vrij voor MyEve; laden verandert niet.',
     chargerPollingPaused:'Uitlezen gepauzeerd. Laden blijft ongewijzigd.',
     chargerPollingError:'Kon uitlezen niet wijzigen: {0}',
+    chargerSessionCharging:'Auto aan het laden',
+    chargerSessionReady:'Klaar om te laden',
+    chargerSessionFinished:'Laden voltooid',
+    chargerSessionDisconnected:'Auto niet aangesloten',
+    chargerSessionPaused:'Laadsessie gepauzeerd',
+    chargerSessionOffline:'Laadpaal niet beschikbaar',
     evControl:'Auto laden aansturen', evInjection:'Injectie vanaf', evMinimum:'Minimum laadsnelheid',
+    evFreeCharge:'Laden met netvermogen tot',
     evEnabled:'Laadpaal aansturen',
     evTarget:'Berekende laadsnelheid',
     evEnabledNote:'Actieve regeling', evDryRunNote:'Niet actief · laadpaal wordt niet aangestuurd',
@@ -144,6 +165,14 @@ const TEXT = {
     evStatusQuarterLimit:'Kwartierlimiet bereikt; laden gepauzeerd',
     evStatusQuarterReduced:'Kwartierlimiet verlaagt snelheid onder ingestelde minimum',
     evStatusCalculated:'Laadsnelheid berekend',
+    evStatusBmwWaiting:'BMW-batterijgegevens ontbreken; laden vereist de ingestelde injectie',
+    evStatusBmwStale:'BMW-batterijgegevens zijn verouderd; laden vereist de ingestelde injectie',
+    evStatusBmwRefresh:'Wacht op nieuwe BMW-batterijgegevens; laden vereist de ingestelde injectie',
+    evStatusBmwThreshold:'BMW-laadgrens bereikt; laden vereist de ingestelde injectie',
+    evStatusBmwEstimate:'BMW-SoC niet betrouwbaar te schatten; laden vereist de ingestelde injectie',
+    evStatusBmwGridAllowed:'BMW-schatting niet beschikbaar; recente SoC {0}% is onder doel van {1}%; laden op netvermogen toegestaan',
+    evStatusBmwRefreshPause:'Laden kort gepauzeerd om BMW-batterijgegevens te verversen',
+    bmwChargeLimit:'oplaadlimiet {0}%',
     evStatusDisablingWait:'Automatische regeling wordt gedeactiveerd: wachten op laadpaalopdrachten',
     evStatusDisablingLimit:'Automatische regeling wordt gedeactiveerd: veilige laadsnelheid instellen',
     evStatusDisablingMode:'Automatische regeling wordt gedeactiveerd: groene laadmodus herstellen',
@@ -156,7 +185,7 @@ const TEXT = {
     evControlError:'Fout bij aansturen: {0}',
     phases:'Netverbruik per fase', phasesNote:'+ afname · − injectie', phaseL1:'L1', phaseL2:'L2', phaseL3:'L3', phaseThree:'3-fase',
     house:'huis', carCharging:'Auto laden', gridImport:'Netafname', gridExport:'Injectie', solarGenerated:'Zon opgewekt', selfConsumption:'Zelfverbruik zon',
-    summaryTitle:'Verbruik en opwekking · laatste {0}', summaryNote:'Energie over de geselecteerde periode · ≈ geeft onvolledige meetdekking aan',
+    summaryTitle:'Verbruik en opwekking · laatste {0}',
     noData:'geen data', noSources:'Geen data: {0}', noUsage:'geen verbruik te berekenen', missing:'ontbreekt', conjunction:' en ',
     homeAndCharger:'huis + laadpaal {0} (laadpaal onbekend)', powerUse:'verbruik', fromGrid:'afname van het net', toGrid:'injectie op het net',
     socWait:'wacht op melding van de auto', updated:'bijgewerkt {0}', ago:'{0} geleden', days:'{0} d', hours:'{0} u',
@@ -177,7 +206,14 @@ const TEXT = {
     chargerPollingActive:'Polling is active. Pausing frees the connection for MyEve; charging is unchanged.',
     chargerPollingPaused:'Polling is paused. Charging remains unchanged.',
     chargerPollingError:'Could not change polling: {0}',
+    chargerSessionCharging:'Car charging',
+    chargerSessionReady:'Ready to charge',
+    chargerSessionFinished:'Charging complete',
+    chargerSessionDisconnected:'Car disconnected',
+    chargerSessionPaused:'Charging session paused',
+    chargerSessionOffline:'Charger unavailable',
     evControl:'Control car charging', evInjection:'Start at grid export', evMinimum:'Minimum charging speed',
+    evFreeCharge:'Charge without export up to',
     evEnabled:'Control the charger',
     evTarget:'Calculated charging speed',
     evEnabledNote:'Automatic control is active', evDryRunNote:'Dry run · charger is not controlled',
@@ -189,6 +225,14 @@ const TEXT = {
     evStatusQuarterLimit:'Quarter-hour limit reached; charging paused',
     evStatusQuarterReduced:'Quarter-hour limit reduces rate below configured minimum',
     evStatusCalculated:'Charging speed calculated',
+    evStatusBmwWaiting:'BMW battery data unavailable; charging requires configured solar export',
+    evStatusBmwStale:'BMW battery data is stale; charging requires configured solar export',
+    evStatusBmwRefresh:'Waiting for fresh BMW battery data; charging requires configured solar export',
+    evStatusBmwThreshold:'BMW free-charge threshold reached; charging requires configured solar export',
+    evStatusBmwEstimate:'BMW SoC cannot be estimated reliably; charging requires configured solar export',
+    evStatusBmwGridAllowed:'BMW estimate unavailable; recent SoC {0}% is below {1}% target; grid charging permitted',
+    evStatusBmwRefreshPause:'Charging briefly paused to refresh BMW battery data',
+    bmwChargeLimit:'charge limit {0}%',
     evStatusDisablingWait:'Deactivating EV control: waiting for charger requests',
     evStatusDisablingLimit:'Deactivating EV control: setting safe charging limit',
     evStatusDisablingMode:'Deactivating EV control: restoring Green charging mode',
@@ -201,7 +245,7 @@ const TEXT = {
     evControlError:'Control error: {0}',
     phases:'Grid power by phase', phasesNote:'+ import · − export', phaseL1:'L1', phaseL2:'L2', phaseL3:'L3', phaseThree:'3-phase',
     house:'home', carCharging:'Car charging', gridImport:'Grid import', gridExport:'Grid export', solarGenerated:'Solar generated', selfConsumption:'Solar self-use',
-    summaryTitle:'Usage and generation · last {0}', summaryNote:'Energy for the selected period · ≈ indicates incomplete measurement coverage',
+    summaryTitle:'Usage and generation · last {0}',
     noData:'no data', noSources:'No data: {0}', noUsage:'cannot calculate usage', missing:'missing', conjunction:' and ',
     homeAndCharger:'home + charger {0} (charger unknown)', powerUse:'usage', fromGrid:'grid import', toGrid:'grid export',
     socWait:'waiting for a report from the car', updated:'updated {0}', ago:'{0} ago', days:'{0} d', hours:'{0} h',
@@ -228,6 +272,12 @@ function evStatusText(status) {
     'Quarter-hour limit reached; charging paused':'evStatusQuarterLimit',
     'Quarter-hour limit reduced charging below configured minimum':'evStatusQuarterReduced',
     'Charging speed calculated':'evStatusCalculated',
+    'BMW battery data unavailable; charging requires configured solar export':'evStatusBmwWaiting',
+    'BMW battery data is stale; charging requires configured solar export':'evStatusBmwStale',
+    'Waiting for fresh BMW battery data; charging requires configured solar export':'evStatusBmwRefresh',
+    'BMW free-charge threshold reached; charging requires configured solar export':'evStatusBmwThreshold',
+    'BMW battery estimate unavailable; charging requires configured solar export':'evStatusBmwEstimate',
+    'Brief charging pause to refresh BMW battery data':'evStatusBmwRefreshPause',
     'Automatic control is starting':'evStatusStarting',
     'waiting':'evWaiting',
     'Disabling EV control: waiting for charger requests':'evStatusDisablingWait',
@@ -238,6 +288,8 @@ function evStatusText(status) {
     'EV control deactivated; checking charger settings':'evStatusDeactivationStarted'
   };
   if (keys[status]) return tr(keys[status]);
+  const estimate = status?.match(/^BMW estimate unavailable; recent SoC ([\d.]+)% is below ([\d]+)% target; grid charging permitted$/);
+  if (estimate) return tr('evStatusBmwGridAllowed', estimate[1], estimate[2]);
   if (status?.startsWith('Control error: ')) return tr('evControlError', status.slice('Control error: '.length));
   if (status === 'Waiting for valid P1 and charger readings') return tr('evWaiting');
   return status || '';
@@ -255,8 +307,8 @@ const SRC_KEY = {grid:'grid', solar:'solar', charger:'chargerSource', water:'wat
 TEXT.nl.chargerSource = 'laadpaal';
 TEXT.en.chargerSource = 'charger';
 const RANGES = [900,3600,21600,43200,86400];
-let T = [], V = Array.from({length:8}, () => []), since = null, now = Date.now()/1000, span = DEMO ? 43200 : 900, cursor = null, wAt = null, wInt = 300, hasCharger = false, hasGrid = false, hasSolar = false, S = [], socOn = false, peak = null, carDistance = null, phaseAppliances = {}, chargerPolling = {available:false, paused:false};
-let evControl = null, evControlDirty = false;
+let T = [], V = Array.from({length:8}, () => []), since = null, now = Date.now()/1000, span = DEMO ? 43200 : 3600, cursor = null, wAt = null, wInt = 300, hasCharger = false, hasGrid = false, hasSolar = false, S = [], socOn = false, peak = null, carDistance = null, phaseAppliances = {}, chargerPolling = {available:false, paused:false};
+let evControl = null, evControlDirty = false, socChargeLimit = null;
 const DEMO_WALL_START = Date.now();
 const DEMO_END = (() => { const d = new Date(); d.setHours(16, 0, 0, 0); return d.getTime() / 1000; })();
 const demoNow = () => DEMO_END + (Date.now() - DEMO_WALL_START) / 1000;
@@ -291,8 +343,7 @@ for (const m of M) {
       <div class="summary-item import"><span class="summary-label" data-label="gridImport"></span><span class="summary-value">–</span></div>
       <div class="summary-item export"><span class="summary-label" data-label="gridExport"></span><span class="summary-value">–</span></div>
       <div class="summary-item solar"><span class="summary-label" data-label="solarGenerated"></span><span class="summary-value">–</span></div>
-      <div class="summary-item self"><span class="summary-label" data-label="selfConsumption"></span><span class="summary-value">–</span><div class="summary-bar"><i></i></div></div>
-      <span class="summary-note" data-label="summaryNote"></span>`;
+      <div class="summary-item self"><span class="summary-label" data-label="selfConsumption"></span><span class="summary-value">–</span><div class="summary-bar"><i></i></div></div>`;
     s.appendChild(summary);
     m.summary = summary;
   }
@@ -313,13 +364,17 @@ evControlCard.className = 'wide';
 evControlCard.style.display = 'none';
 evControlCard.innerHTML = `<div class="charger-polling" id="charger-polling">
     <label class="control-toggle"><span class="control-toggle-label" data-label="chargerPollingLabel"></span><input id="charger-polling-toggle" type="checkbox"><span class="switch"></span></label><span class="sub"></span>
+    <span id="charger-session-status" class="charger-session-status"></span>
   </div>
   <div class="ev-settings">
-    <div class="head"><span class="name" data-label="evControl"></span></div>
+    <div class="head">
+      <span class="name" data-label="evControl"></span>
+      <label class="control-toggle ev-active" aria-label="Control car charging"><input id="ev-enabled" type="checkbox"><span class="switch"></span></label>
+    </div>
     <div class="ev-row ev-injection"><label for="ev-injection" data-label="evInjection"></label><input id="ev-injection" type="range" min="0" max="1400" step="100"><output></output></div>
+    <div class="ev-row ev-free-charge"><label for="ev-free-charge" data-label="evFreeCharge"></label><input id="ev-free-charge" type="range" min="30" max="100" step="5" value="80"><output></output></div>
     <div class="ev-row ev-minimum"><label for="ev-minimum" data-label="evMinimum"></label><input id="ev-minimum" type="range"><output></output></div>
-    <label class="control-toggle ev-active"><span class="control-toggle-label" data-label="evEnabled"></span><input id="ev-enabled" type="checkbox"><span class="switch"></span></label>
-    <div class="ev-target"></div><div class="ev-limit"></div>
+    <div class="ev-output"><div class="ev-target"></div><div class="ev-limit"></div></div>
     <div class="ev-status" id="ev-status"></div>
   </div>`;
 main.appendChild(evControlCard);
@@ -331,16 +386,36 @@ const evSettings = evControlCard.querySelector('.ev-settings');
 const evInputs = {
   injection_w:evControlCard.querySelector('#ev-injection'),
   minimum_w:evControlCard.querySelector('#ev-minimum'),
+  free_charge_to_pct:evControlCard.querySelector('#ev-free-charge'),
 };
 const evStatus = evControlCard.querySelector('#ev-status');
 function evKW(w) { return w == null ? '–' : decimal(w / 1000, 1) + ' kW'; }
 function updateEvSliderLabels() {
   for (const [key, input] of Object.entries(evInputs))
-    input.nextElementSibling.textContent = evKW(Number(input.value));
+    input.nextElementSibling.textContent = key === 'free_charge_to_pct'
+      ? `${input.value}%`
+      : evKW(Number(input.value));
 }
 function setEvControl(state) {
   if (!state) return;
   evControl = state;
+  const sessionStatus = state.charger_session || null;
+  const sessionBadge = evControlCard.querySelector('#charger-session-status');
+  if (sessionStatus) {
+    const sessionText = {
+      charging:'chargerSessionCharging',
+      ready:'chargerSessionReady',
+      finished:'chargerSessionFinished',
+      disconnected:'chargerSessionDisconnected',
+      paused:'chargerSessionPaused',
+      offline:'chargerSessionOffline'
+    }[sessionStatus.status];
+    sessionBadge.className = `charger-session-status ${sessionStatus.status}`;
+    sessionBadge.textContent = tr(sessionText || 'chargerSessionOffline');
+  } else {
+    sessionBadge.className = 'charger-session-status';
+    sessionBadge.textContent = '';
+  }
   evControlCard.style.display = state.available || chargerPolling.available ? '' : 'none';
   evSettings.style.display = state.available ? '' : 'none';
   evInputs.minimum_w.min = state.minimum_possible_w;
@@ -510,17 +585,27 @@ function loadDemoHistory() {
   }
   S.push([now, Math.round(batteryLevel(now))]);
   socOn = true;
+  socChargeLimit = [now, 80];
   const peakAt = new Date(start * 1000);
   peakAt.setDate(Math.max(1, peakAt.getDate() - 1));
   peakAt.setHours(18, 15, 0, 0);
   const pad = n => String(n).padStart(2, '0');
   peak = {w:4200, at:`${peakAt.getFullYear()}-${pad(peakAt.getMonth() + 1)}-${pad(peakAt.getDate())}T18:15`, avg:1550};
   carDistance = {km:12.4, at:now, name:'Home'};
+  const demoTargetW = demoSample(Math.floor(now / 10) * 10)[3];
+  const demoLimitA = demoTargetW > 0
+    ? Math.max(6, Math.min(26, Math.round(demoTargetW / 230)))
+    : 0;
   evControl = {
     available:true, enabled:true, max_w:6000, quarter_limit_w:4200,
-    minimum_possible_w:1380, current_step_w:230, injection_w:0, minimum_w:1380,
-    target_w:demoSample(Math.floor(now / 10) * 10)[3],
-    status:'Charging speed calculated', managed:true, deactivating:false
+    minimum_possible_w:1380, current_step_w:230, injection_w:500, minimum_w:1380,
+    free_charge_to_pct:80, target_w:demoTargetW,
+    status:'Charging speed calculated', managed:true, deactivating:false,
+    charger_session:{
+      status:demoTargetW >= 50 ? 'charging' : 'ready',
+      power_w:demoTargetW,
+      current_limit_a:demoLimitA
+    }
   };
   setSrc({grid:true, solar:true, charger:true, water:true}, true,
     {l1:'Heat pump', l2:'Induction hob, oven', l3:'EV charger'});
@@ -537,7 +622,22 @@ function updateDemo() {
     : hour < 16 ? 42 + 18 * (hour - 12.25) / 3.75 : 60;
   if (now - S[S.length - 1][0] >= 1800) S.push([now, Math.round(level)]);
   else S[S.length - 1] = [now, Math.round(level)];
-  evControl.target_w = demoSample(ts)[3];
+  socChargeLimit = [now, 80];
+  const targetW = demoSample(ts)[3];
+  const limitA = targetW > 0
+    ? Math.max(6, Math.min(26, Math.round(targetW / 230)))
+    : 0;
+  evControl.target_w = targetW;
+  evControl.status = targetW >= 50 ? 'Charging speed calculated' : 'Available solar surplus below export threshold; charging paused';
+  evControl.charger_session = {
+    status:level >= 80 ? 'finished'
+      : targetW >= 50 ? 'charging'
+      : limitA === 0 ? 'paused'
+      : 'ready',
+    power_w:targetW,
+    current_limit_a:limitA
+  };
+  setEvControl(evControl);
 }
 async function loadHistory() {
   const d = await getJSON('/api/history');
@@ -547,7 +647,8 @@ async function loadHistory() {
 function extras(d) {
   socOn = !!d.soc_on; peak = d.peak || null;
   carDistance = d.car_distance || null;
-  setEvControl(d.ev_control);
+  socChargeLimit = d.soc_charge_limit || null;
+  if (d.ev_control) setEvControl({...d.ev_control, charger_session:d.charger_session});
   const l = d.soc_last;
   if (l && (!S.length || l[0] > S[S.length - 1][0])) S.push(l);
 }
@@ -771,11 +872,16 @@ function render() {
           carDistance.name.toLowerCase() === 'home' ? tr('house') : carDistance.name)
           + ' · ' + tr('location', hhmm(carDistance.at))
           + (now - carDistance.at > 3600 ? ' (' + ageText(now - carDistance.at) + ')' : '') : '';
-        m.sub.textContent = [socSub, distanceSub].filter(Boolean).join(' · ');
+        const chargeLimitSub = socChargeLimit
+          ? tr('bmwChargeLimit', decimal(socChargeLimit[1], 0)) : '';
+        m.sub.textContent = [socSub, distanceSub, chargeLimitSub].filter(Boolean).join(' · ');
       } else {
         const i = lb(S.map(e => e[0]), ct + 1) - 1;
         m.val.textContent = i < 0 ? '–' : Math.round(S[i][1]) + ' %';
-        m.sub.textContent = i < 0 ? hhmm(ct) + ' · ' + tr('noData') : tr('lastReport', stamp(S[i][0]));
+        const chargeLimitSub = socChargeLimit
+          ? ' · ' + tr('bmwChargeLimit', decimal(socChargeLimit[1], 0)) : '';
+        m.sub.textContent = (i < 0 ? hhmm(ct) + ' · ' + tr('noData') : tr('lastReport', stamp(S[i][0])))
+          + chargeLimitSub;
       }
     } else if (m.phases) {
       const colors = ['--phase1', '--phase2', '--phase3'];

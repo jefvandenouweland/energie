@@ -36,6 +36,7 @@ SOC_KEYS = [
     "vehicle.powertrain.electric.battery.stateOfCharge.displayed",
     "vehicle.trip.segment.end.drivetrain.batteryManagement.hvSoc",
 ]
+CHARGE_LIMIT_KEY = "vehicle.powertrain.electric.battery.stateOfCharge.target"
 
 
 def b64u(raw: bytes) -> str:
@@ -203,9 +204,11 @@ def read_packet(sock):
 
 
 class Stream:
-    def __init__(self, cfg: dict, tokens: Tokens, on_soc, log, on_position=None):
+    def __init__(self, cfg: dict, tokens: Tokens, on_soc, log, on_position=None,
+                 on_charge_limit=None):
         self.cfg, self.tokens, self.on_soc, self.log = cfg, tokens, on_soc, log
         self.on_position = on_position
+        self.on_charge_limit = on_charge_limit
         self.location_keys = (
             "vehicle.cabin.infotainment.navigation.currentLocation.latitude",
             "vehicle.cabin.infotainment.navigation.currentLocation.longitude",
@@ -334,12 +337,29 @@ class Stream:
             try:
                 v = float(e.get("value") if isinstance(e, dict) else e)
             except (TypeError, ValueError):
+                self.log(f"bmw: invalid value for {key}: {e!r}")
                 continue
             if not 0 <= v <= 100:
+                self.log(f"bmw: out-of-range value for {key}: {v:g}")
                 continue
             ts = parse_ts(e.get("timestamp") if isinstance(e, dict) else None) or parse_ts(msg.get("timestamp")) or time.time()
+            unit = e.get("unit") if isinstance(e, dict) else None
+            self.log(f"bmw: CarData {key}={v:g}{' ' + str(unit) if unit else ''}")
             self.rank = rank
             self.on_soc(ts, v, key)
+        for key, callback in ((CHARGE_LIMIT_KEY, self.on_charge_limit),):
+            if callback is None or key not in data:
+                continue
+            entry = data[key]
+            try:
+                value = float(entry.get("value") if isinstance(entry, dict) else entry)
+            except (TypeError, ValueError):
+                self.log(f"bmw: invalid value for {key}: {entry!r}")
+                continue
+            ts = parse_ts(entry.get("timestamp") if isinstance(entry, dict) else None)
+            unit = entry.get("unit") if isinstance(entry, dict) else None
+            self.log(f"bmw: CarData {key}={value:g}{' ' + str(unit) if unit else ''}")
+            callback(ts or parse_ts(msg.get("timestamp")) or time.time(), value, key)
         if self.on_position:
             location_updated = False
             for key, coordinate in zip(self.location_keys, ("latitude", "longitude")):

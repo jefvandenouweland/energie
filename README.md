@@ -16,6 +16,7 @@ A lightweight dashboard for your smart meter, solar inverter, EV charger, and op
 - Supports water consumption, three-phase data, and Belgian monthly peak readings.
 - Shows an optional BMW battery level and distance from a configured reference point.
 - Can control an Alfen EV charger using solar surplus and grid limits.
+- Shows whether the Alfen charging session is charging, ready, finished, paused, disconnected, or offline.
 - Requires no database or third-party Python packages.
 
 ## Supported devices
@@ -212,11 +213,14 @@ The EV controller uses P1 grid power, the locally sampled average for the curren
 
 - **Start at grid export**: grid export required to start a stopped vehicle.
 - **Minimum charging rate**: preferred lowest charging rate in 1 A steps. If necessary to respect the quarter-hour limit, the controller can temporarily reduce charging below this setting, down to the charger's physical minimum of 6 A.
+- **Charge without export up to**: battery percentage up to which charging may use grid power. The default is 80%; above this level the controller requires solar export, using the configured **Start at grid export** threshold.
 - **Quarter-hour limit**: calculated automatically from the P1 monthly peak, with a usable 3 kW floor before a peak has been recorded.
 
-With `0 W` export, charging can start without waiting for solar surplus. With a higher threshold, charging starts or resumes only when grid export reaches the configured threshold.
+Below **Charge without export up to**, the export threshold does not block charging. Above it, charging starts only when solar export reaches the configured threshold. The charger must still run at its physical minimum current (6 A), so the grid can supply the difference if the surplus is below that minimum; above minimum current, charging follows the available surplus and quarter-hour limit. This battery-aware behavior requires BMW CarData and a recent state-of-charge reading; a recent reading below the threshold permits grid charging even if the intermediate SoC estimate is unavailable. If the SoC reading is missing or older than 30 minutes, the controller also requires the configured solar-export threshold before starting.
 
 While charging, the controller raises or lowers the current using available solar surplus and the quarter-hour limit. An increase is blocked when P1 or charger readings are missing or stale.
+
+The controller estimates battery SoC between BMW reports by treating each 1 kWh of measured charger energy as one percentage point. This is a rough estimate and does not require battery-capacity data; each new BMW SoC report resets it. When the estimate reaches the configured percentage, charging pauses for at least 10 seconds to prompt a fresh BMW report. The pause timer and 30-minute cooldown are saved across service restarts. If BMW does not send a new SoC report during the pause, grid charging stays blocked and the controller resumes only when solar export is available, until fresh BMW data arrives. Logs show incoming BMW metric values and the readings and SoC values behind each change in charging decision.
 
 ## Safety and operating behavior
 
@@ -252,6 +256,11 @@ In the BMW CarData portal:
 1. Create a CarData client.
 2. Enable both **CarData API** and **CarData Streaming**.
 3. Open **Data selection** and enable the battery/charging data points.
+
+For the battery graph and battery-aware charging control, enable these exact data points:
+
+- `vehicle.powertrain.electric.battery.stateOfCharge.displayed` — current battery percentage. If your vehicle does not provide it, the monitor also tries the alternatives listed in `soc_keys`.
+- `vehicle.powertrain.electric.battery.stateOfCharge.target` — the charge-limit percentage set in the BMW vehicle/app; this is shown in the battery graph's small text.
 
 To calculate distance from home, also select:
 
