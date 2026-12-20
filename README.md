@@ -15,7 +15,8 @@ A lightweight dashboard for your smart meter, solar inverter, EV charger, and op
 - Stores the latest 24 hours for 15-minute, 1-hour, 6-hour, 12-hour, and 24-hour graphs.
 - Supports water consumption, three-phase data, and Belgian monthly peak readings.
 - Shows an optional BMW battery level and distance from a configured reference point.
-- Can control an Alfen EV charger using solar surplus and grid limits.
+- Automatically adjusts Alfen charging power to use solar surplus while keeping the projected quarter-hour grid average within its limit.
+- Sends configurable ntfy smartphone alerts when projected quarter-hour grid import threatens the limit, with standard and maximum priority.
 - Shows whether the Alfen charging session is charging, ready, finished, paused, disconnected, or offline.
 - Requires no database or third-party Python packages.
 
@@ -35,7 +36,7 @@ A lightweight dashboard for your smart meter, solar inverter, EV charger, and op
 - Linux and Python 3.10 or newer.
 - Python standard library only.
 - Network access to the configured local devices.
-- Internet access only for the optional BMW integration.
+- Internet access for the optional BMW integration and ntfy notifications.
 - A modern browser on a phone, tablet, or computer.
 
 A Raspberry Pi Zero is sufficient for basic use. Allow about 100 MB of available memory. Typical usage is lower.
@@ -204,6 +205,8 @@ The dashboard provides 15-minute, 1-hour, 6-hour, 12-hour, and 24-hour ranges. H
 For a demo without devices or a running backend, open `index.html` directly in a browser; it automatically displays clearly labelled fictional data. If serving the file from a static web server, add `?demo` to the URL (for example, `http://localhost:8000/?demo`).
 
 An offline or stale source is marked in the dashboard. A `≈` beside a total indicates incomplete measurement coverage. The home-consumption calculation uses available sources; an unconfigured source is treated as absent, while a configured source that becomes stale or unavailable is reported as offline.
+
+Set the optional `ntfy.topic` in `config.json` to enable quarter-hour-limit warnings. `ntfy.minimum_peak_w` sets the minimum threshold for standard-priority warnings and defaults to 3000 W; `ntfy.maximum_priority_peak_w` defaults to 4000 W and sets the threshold for maximum-priority warnings. The service warns when the projected average grid import exceeds the higher of `minimum_peak_w` and the P1 monthly peak. It sends a standard-priority warning first, escalating it to maximum priority if the projection reaches the configured maximum-priority threshold during the same quarter-hour. Warnings use the configured `language` (`nl` or `en`). The projection assumes the current grid power continues for the rest of the quarter hour.
 
 # Automatic EV charging
 

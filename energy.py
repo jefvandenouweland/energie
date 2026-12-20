@@ -13,6 +13,7 @@ import gzip
 import json
 import math
 import os
+import re
 import signal
 import socket
 import ssl
@@ -22,7 +23,7 @@ import threading
 import time
 from collections import deque
 from datetime import datetime
-from http.client import HTTPConnection, HTTPSConnection
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -95,6 +96,11 @@ EV_CONTROL_PAUSE_PROFILE = {
         },
     },
 }
+NTFY_TOPIC = None
+NTFY_MINIMUM_PEAK_W = 3000
+NTFY_MAXIMUM_PRIORITY_PEAK_W = 4000
+quarter_limit_notification = None
+quarter_limit_notification_lock = threading.Lock()
 
 
 _log_lock = threading.Lock()
@@ -546,6 +552,58 @@ def quarter_grid_average(now: float):
     return total / elapsed
 
 
+def check_quarter_limit(now: float) -> None:
+    global quarter_limit_notification
+    if not NTFY_TOPIC:
+        return
+    with lock:
+        grid = fresh("grid", now)
+        limit_w = max(NTFY_MINIMUM_PEAK_W, peak_info.get("w", 0) or 0)
+    average_w = quarter_grid_average(now)
+    elapsed = now % 900
+    if grid is None or average_w is None or elapsed <= 0:
+        return
+
+    projected_w = (average_w * elapsed + grid * (900 - elapsed)) / 900
+    quarter = int(now // 900)
+    if projected_w <= limit_w:
+        return
+    priority = 5 if projected_w >= NTFY_MAXIMUM_PRIORITY_PEAK_W else 3
+    with quarter_limit_notification_lock:
+        if (quarter_limit_notification is not None and
+                quarter_limit_notification[0] == quarter and
+                quarter_limit_notification[1] >= priority):
+            return
+        quarter_limit_notification = (quarter, priority)
+
+    if dashboard_language == "nl":
+        title = "Kwartierlimiet"
+        message = (f"De kwartierlimiet dreigt te worden overschreden: "
+                   f"verwacht {projected_w / 1000:.2f} kW bij een limiet van {limit_w / 1000:.2f} kW.")
+    else:
+        title = "Quarter-hour limit"
+        message = (f"The quarter-hour limit may be exceeded: projected average "
+                   f"{projected_w / 1000:.2f} kW against a limit of {limit_w / 1000:.2f} kW.")
+    threading.Thread(target=send_ntfy, args=(title, message, priority), daemon=True).start()
+
+
+def send_ntfy(title: str, message: str, priority: int) -> None:
+    connection = HTTPSConnection("ntfy.sh", timeout=5)
+    try:
+        connection.request(
+            "POST", f"/{NTFY_TOPIC}", body=message.encode(),
+            headers={"Title": title, "Priority": str(priority), "Tags": "warning"},
+        )
+        response = connection.getresponse()
+        response.read()
+        if not 200 <= response.status < 300:
+            log(f"ntfy notification failed: HTTP {response.status}")
+    except (OSError, HTTPException) as e:
+        log(f"ntfy notification failed: {e}")
+    finally:
+        connection.close()
+
+
 def sampler(path: Path) -> None:
     last = 0
     while True:
@@ -582,6 +640,7 @@ def sampler(path: Path) -> None:
         with lock:
             samples.append(row)
             pending.append(row)
+        check_quarter_limit(now)
 
 
 # --------------------------------------------------------------------------- car battery (BMW CarData)
@@ -1510,9 +1569,30 @@ class Server(ThreadingHTTPServer):
 # --------------------------------------------------------------------------- main
 def main() -> None:
     global soc_on, reference_position, reference_name, dashboard_language, dashboard_appliances
+    global NTFY_TOPIC, NTFY_MINIMUM_PEAK_W, NTFY_MAXIMUM_PRIORITY_PEAK_W
     global soc_refresh_guard, soc_refresh_report_ts
     cfg_path = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "config.json"
     cfg = json.loads(cfg_path.read_text())
+    ntfy_config = cfg.get("ntfy", {})
+    if not isinstance(ntfy_config, dict):
+        sys.exit('"ntfy" must be an object with an optional "topic"')
+    ntfy_topic = ntfy_config.get("topic")
+    if ntfy_topic is not None and (
+        not isinstance(ntfy_topic, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", ntfy_topic)
+    ):
+        sys.exit('"ntfy.topic" must be 1-64 letters, digits, hyphens, or underscores')
+    NTFY_TOPIC = ntfy_topic
+    minimum_peak_w = ntfy_config.get("minimum_peak_w", 3000)
+    maximum_priority_peak_w = ntfy_config.get("maximum_priority_peak_w", 4000)
+    for key, value in (("minimum_peak_w", minimum_peak_w),
+                       ("maximum_priority_peak_w", maximum_priority_peak_w)):
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or value <= 0):
+            sys.exit(f'"ntfy.{key}" must be a positive number')
+    if maximum_priority_peak_w < minimum_peak_w:
+        sys.exit('"ntfy.maximum_priority_peak_w" must be at least "ntfy.minimum_peak_w"')
+    NTFY_MINIMUM_PEAK_W = minimum_peak_w
+    NTFY_MAXIMUM_PRIORITY_PEAK_W = maximum_priority_peak_w
     dashboard_language = cfg.get("language", "nl")
     if dashboard_language not in ("en", "nl"):
         sys.exit('"config "language" must be "en" or "nl"')

@@ -1,6 +1,11 @@
 {
   "port": 80,
   "language": "en",
+  "ntfy": {
+    "topic": "topicname-to-receive-notifications",
+    "minimum_peak_w": 3000,
+    "maximum_priority_peak_w": 4000
+  },
   "homewizard": {
     "host": "192.168.1.3",
     "interval": 1,
